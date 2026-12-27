@@ -197,6 +197,18 @@ func resolveBaseDir(cfgFlag string) string {
 	return "."
 }
 
+type safeLogWriter struct {
+	file   *os.File
+	stdout io.Writer
+}
+
+func (w safeLogWriter) Write(p []byte) (int, error) {
+	if w.stdout != nil {
+		_, _ = w.stdout.Write(p)
+	}
+	return w.file.Write(p)
+}
+
 func setupLogging(logDir string) func() {
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return func() {}
@@ -206,7 +218,7 @@ func setupLogging(logDir string) func() {
 	if err != nil {
 		return func() {}
 	}
-	log.SetOutput(io.MultiWriter(os.Stdout, f))
+	log.SetOutput(safeLogWriter{file: f, stdout: os.Stdout})
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	return func() { _ = f.Close() }
 }
