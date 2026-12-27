@@ -70,15 +70,35 @@
 
     <!-- Hero One-Click Android Eden ZIP Upload -->
     <section id="dropZone" class="dropzone">
-      <input id="autoUploadInput" type="file" accept=".zip,application/zip" hidden />
+      <input id="autoUploadInput" type="file" accept=".zip,application/zip" multiple hidden />
       <div class="dropzone-left">
         <div class="dropzone-icon">📦</div>
         <div>
-          <div class="dropzone-title">一键导入手机 Eden 存档 ZIP</div>
+          <div class="dropzone-title">一键导入手机 Eden 存档 ZIP（支持多选批量）</div>
           <div class="dropzone-desc">选择或拖入手机 Eden 导出的压缩包，自动识别 16 位 TitleID 与中文名建档/更新，无需手填</div>
         </div>
       </div>
-      <button id="btnAutoUpload" class="btn btn-primary btn-lg">选择 ZIP 上传</button>
+      <div class="dropzone-actions">
+        <button id="btnAutoUpload" class="btn btn-primary btn-lg">选择 ZIP 上传</button>
+        <button id="btnBindDir" class="btn btn-secondary btn-lg" title="绑定本地固定目录，告别每次从根目录翻找">📂 绑定固定目录</button>
+      </div>
+    </section>
+
+    <!-- Bound Local Folder Quick Bar (File System Access API) -->
+    <section id="boundDirBar" class="bound-dir-bar hidden">
+      <div class="bound-dir-head">
+        <div class="row-gap">
+          <span class="badge badge-synced" id="boundDirBadge">📂 已绑定目录</span>
+          <strong id="boundDirName" class="mono"></strong>
+          <span id="boundDirHint" class="muted small">下载将直接写入此目录，上传直接从这里读取</span>
+        </div>
+        <div class="row-gap">
+          <button id="btnScanBoundDir" class="btn btn-primary btn-sm">🔍 扫描目录 ZIP</button>
+          <button id="btnRebindDir" class="btn btn-secondary btn-sm">更换目录</button>
+          <button id="btnUnbindDir" class="btn btn-secondary btn-sm">解绑</button>
+        </div>
+      </div>
+      <div id="boundDirList" class="bound-dir-list hidden"></div>
     </section>
 
     <!-- Toolbar: Search, Filters, Manual Add -->
@@ -261,6 +281,63 @@
     <div class="modal-footer">
       <button class="btn btn-secondary" data-close>取消</button>
       <button id="btnSaveRename" class="btn btn-primary">保存</button>
+    </div>
+  </div>
+
+  <!-- Bound Directory Quick Picker for Per-Game Upload -->
+  <div id="boundPickModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div>
+        <h3 id="boundPickTitle">从绑定目录选择存档 ZIP</h3>
+        <div id="boundPickSub" class="muted small"></div>
+      </div>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body" id="boundPickBody"></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" data-close>取消</button>
+      <button id="btnFallbackSystemPicker" class="btn btn-secondary">从系统文件选择器挑选...</button>
+    </div>
+  </div>
+
+  <!-- Android Chrome Folder Binding Guide Modal -->
+  <div id="fsGuideModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3>如何在手机 Chrome 开启「固定目录直读直写」</h3>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="info-tile">
+        <div class="info-tile-label">为什么当前点击无法直接绑目录？</div>
+        <div class="info-tile-val small" style="font-weight:400;color:var(--text);">
+          Chrome 浏览器安全策略要求仅在 <code>https://</code> 或标记为安全的地址上开放 <code>showDirectoryPicker</code> 固定文件夹读写权限。当前局域网地址为普通 HTTP，只需在手机 Chrome 做一次 10 秒设置即可永久解锁：
+        </div>
+      </div>
+
+      <div class="settings-section" style="border-top:none;padding-top:0;">
+        <h4>步骤 1：在手机 Chrome（132+）地址栏打开此页面</h4>
+        <div class="code-copy-box">
+          <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>
+          <button id="btnCopyChromeFlag" class="btn btn-secondary btn-sm">复制</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h4>步骤 2：把本局域网地址填入输入框并设为 Enabled</h4>
+        <div class="code-copy-box">
+          <code id="fsGuideOrigin">http://192.168.0.101:8765</code>
+          <button id="btnCopyGuideOrigin" class="btn btn-secondary btn-sm">复制</button>
+        </div>
+        <p class="muted small" style="margin:0;">填入后把该选项切换为 <strong>Enabled</strong>，点击页面右下角蓝色 <strong>Relaunch</strong> 重启 Chrome，再回来点击「绑定固定目录」选一次你的 <code>Download/EdenSaves</code> 文件夹即可！</p>
+      </div>
+
+      <div class="settings-section">
+        <h4>顺手小技巧（不改 Flags 也好用）</h4>
+        <p class="muted small" style="margin:0;">在手机浏览器「设置 → 下载内容」中<strong>关闭「询问文件保存位置」</strong>，点「下载最新」就会 0 弹窗自动秒存到 <code>Download/</code> 文件夹。</p>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-primary" data-close>我知道了</button>
     </div>
   </div>
 

@@ -3,6 +3,9 @@
 
   const STORAGE_BASES_KEY = 'savehub_lan_downloaded_bases_v1';
   const STORAGE_TOKEN_KEY = 'savehub_lan_auth_token_v1';
+  const IDB_NAME = 'savehub_lan_fs_v1';
+  const IDB_STORE = 'handles';
+  const IDB_DIR_KEY = 'sync_dir';
 
   const state = {
     health: null,
@@ -15,7 +18,121 @@
     renameTargetGame: null,
     sse: null,
     openDropdownKey: null,
+    boundDirHandle: null,
+    boundDirGranted: false,
   };
+
+  // --- IndexedDB Directory Handle Persistence ---
+  function openHandleDB() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('no indexedDB'));
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveDirHandle(handle) {
+    try {
+      const db = await openHandleDB();
+      await new Promise((res, rej) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(handle, IDB_DIR_KEY);
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+      });
+    } catch {}
+  }
+
+  async function loadDirHandle() {
+    try {
+      const db = await openHandleDB();
+      return await new Promise((res, rej) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(IDB_DIR_KEY);
+        req.onsuccess = () => res(req.result || null);
+        req.onerror = () => rej(req.error);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function clearDirHandle() {
+    state.boundDirHandle = null;
+    state.boundDirGranted = false;
+    try {
+      const db = await openHandleDB();
+      await new Promise((res) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(IDB_DIR_KEY);
+        tx.oncomplete = () => res();
+        tx.onerror = () => res();
+      });
+    } catch {}
+    renderBoundDirBar();
+  }
+
+  async function ensureDirPermission(handle, interactive) {
+    if (!handle) return false;
+    try {
+      const opts = { mode: 'readwrite' };
+      if ((await handle.queryPermission(opts)) === 'granted') {
+        state.boundDirGranted = true;
+        return true;
+      }
+      if (interactive) {
+        if ((await handle.requestPermission(opts)) === 'granted') {
+          state.boundDirGranted = true;
+          return true;
+        }
+      }
+    } catch {}
+    state.boundDirGranted = false;
+    return false;
+  }
+
+  async function listZipFilesInBoundDir(interactive = true) {
+    if (!state.boundDirHandle) return [];
+    const ok = await ensureDirPermission(state.boundDirHandle, interactive);
+    renderBoundDirBar();
+    if (!ok) return null;
+    const files = [];
+    for await (const entry of state.boundDirHandle.values()) {
+      if (entry.kind === 'file' && entry.name.toLowerCase().endsWith('.zip')) {
+        try {
+          const f = await entry.getFile();
+          files.push({ name: entry.name, file: f, size: f.size, lastModified: f.lastModified });
+        } catch {}
+      }
+    }
+    files.sort((a, b) => b.lastModified - a.lastModified);
+    return files;
+  }
+
+  function renderBoundDirBar() {
+    const bar = $('boundDirBar');
+    if (!state.boundDirHandle) {
+      bar.classList.add('hidden');
+      $('btnBindDir').textContent = '📂 绑定固定目录';
+      return;
+    }
+    bar.classList.remove('hidden');
+    $('boundDirName').textContent = state.boundDirHandle.name || '已选目录';
+    if (state.boundDirGranted) {
+      $('boundDirBadge').className = 'badge badge-synced';
+      $('boundDirBadge').textContent = '📂 固定目录已就绪';
+      $('boundDirHint').textContent = '下载自动直写此目录 · 上传直接从此目录读取';
+      $('btnScanBoundDir').textContent = '🔍 扫描目录 ZIP';
+    } else {
+      $('boundDirBadge').className = 'badge badge-conflict';
+      $('boundDirBadge').textContent = '🔒 已记住目录（需点一下恢复授权）';
+      $('boundDirHint').textContent = '点右侧「恢复授权并扫描」即可直接读写，无需再翻根目录';
+      $('btnScanBoundDir').textContent = '🔓 恢复授权并扫描';
+    }
+    $('btnBindDir').textContent = `📂 ${state.boundDirHandle.name || '已绑定目录'}`;
+  }
 
   // --- Helpers ---
   const $ = (id) => document.getElementById(id);
@@ -377,8 +494,12 @@
         break;
       case 'upload':
         state.activeCardUploadGame = g;
-        $('cardUploadInput').value = '';
-        $('cardUploadInput').click();
+        if (state.boundDirHandle) {
+          openBoundPickModalForGame(g);
+        } else {
+          $('cardUploadInput').value = '';
+          $('cardUploadInput').click();
+        }
         break;
       case 'history':
         openHistoryModal(g);
@@ -401,7 +522,7 @@
     }
   });
 
-  function triggerDownload(g, format) {
+  async function triggerDownload(g, format) {
     // Record version baseline in Android browser localStorage so future uploads detect conflicts accurately!
     if (g.content_hash) {
       saveDownloadedBase(g.platform, g.title_id, g.revision, g.content_hash);
@@ -409,6 +530,33 @@
     const tok = getAuthToken();
     const tokParam = tok ? `&token=${encodeURIComponent(tok)}` : '';
     const url = `/api/games/${g.platform}/${g.title_id}/download?format=${format}${tokParam}`;
+
+    // If a local sync directory is bound via File System Access API, write straight into it (0 folder prompts!).
+    if (state.boundDirHandle) {
+      const ok = await ensureDirPermission(state.boundDirHandle, true);
+      renderBoundDirBar();
+      if (ok) {
+        try {
+          toast(`正在直接写入绑定目录 ${state.boundDirHandle.name}...`, 'ok');
+          const headers = new Headers();
+          if (tok) headers.set('Authorization', `Bearer ${tok}`);
+          const resp = await fetch(url, { headers });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const safeName = `${effectiveName(g).replace(/[\\/:*?"<>|]+/g, '_')}_${g.title_id}_rev${g.revision}${format === 'flat' ? '_flat' : ''}.zip`;
+          const fh = await state.boundDirHandle.getFileHandle(safeName, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          toast(`已直接保存至 ${state.boundDirHandle.name}/${safeName}`, 'ok');
+          renderGames();
+          return;
+        } catch (err) {
+          toast(`直写绑定目录失败（${err.message}），已自动回退为浏览器常规下载`, 'warn');
+        }
+      }
+    }
+
     const a = document.createElement('a');
     a.href = url;
     a.download = '';
@@ -422,6 +570,46 @@
       'ok'
     );
     renderGames();
+  }
+
+  async function handleAutoUploadFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.name.toLowerCase().endsWith('.zip'));
+    if (files.length === 0) return;
+    if (files.length === 1) {
+      await handleAutoUploadFile(files[0]);
+      return;
+    }
+    toast(`开始批量导入 ${files.length} 个 ZIP 存档...`, 'ok');
+    let okCount = 0;
+    let conflictCount = 0;
+    let failCount = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('source_device', 'android');
+      fd.append('base_hashes', JSON.stringify(getFlatBaseHashMap()));
+      try {
+        const { resp, data } = await apiFetch('/api/upload/auto', { method: 'POST', body: fd });
+        if (resp.status === 409) {
+          conflictCount++;
+        } else if (resp.ok) {
+          okCount++;
+          if (data && data.game && data.game.content_hash) {
+            saveDownloadedBase(data.game.platform, data.game.title_id, data.game.revision, data.game.content_hash);
+          }
+        } else {
+          failCount++;
+          toast(`${f.name}：${(data && data.error) || '失败'}`, 'err');
+        }
+      } catch (err) {
+        failCount++;
+        toast(`${f.name}：${err.message}`, 'err');
+      }
+    }
+    await loadGames();
+    await loadHealth();
+    toast(`批量导入完成：成功 ${okCount} 个${conflictCount ? `，冲突 ${conflictCount} 个` : ''}${failCount ? `，失败 ${failCount} 个` : ''}`, conflictCount || failCount ? 'warn' : 'ok');
   }
 
   // --- Upload Handlers ---
@@ -500,14 +688,10 @@
     }
   }
 
-  $('cardUploadInput').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    const g = state.activeCardUploadGame;
+  async function handleCardFileChosen(g, file) {
     if (!file || !g) return;
-
     const base = getDownloadedBase(g.platform, g.title_id);
     if (g.revision > 0 && (!base || !base.content_hash)) {
-      // Fresh browser without download baseline -> ask user cleanly!
       state.pendingConfirmUpload = { g, file };
       const dev = deviceBadge(g.source_device);
       $('uploadConfirmBody').innerHTML = `
@@ -521,8 +705,131 @@
       openModal('uploadConfirmModal');
       return;
     }
-
     await executeCardUpload(g, file, base ? base.content_hash : '', false);
+  }
+
+  $('cardUploadInput').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    await handleCardFileChosen(state.activeCardUploadGame, file);
+  });
+
+  // --- Bound Directory Actions ---
+  async function bindLocalDirectory() {
+    if (typeof window.showDirectoryPicker !== 'function') {
+      $('fsGuideOrigin').textContent = window.location.origin;
+      openModal('fsGuideModal');
+      return;
+    }
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      state.boundDirHandle = handle;
+      state.boundDirGranted = true;
+      await saveDirHandle(handle);
+      renderBoundDirBar();
+      toast(`已绑定固定目录：${handle.name}（之后下载直写、上传直读）`, 'ok');
+      await scanAndRenderBoundDir();
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        toast('绑定目录失败：' + err.message, 'err');
+      }
+    }
+  }
+
+  async function scanAndRenderBoundDir() {
+    const listEl = $('boundDirList');
+    const files = await listZipFilesInBoundDir(true);
+    if (files === null) {
+      toast('未获得目录读写授权，请点击允许', 'warn');
+      return;
+    }
+    listEl.classList.remove('hidden');
+    if (files.length === 0) {
+      listEl.innerHTML = '<div class="muted small">该目录内暂无 .zip 存档文件（在 Eden 导出存档到此文件夹后再点扫描即可）。</div>';
+      return;
+    }
+    listEl.innerHTML = `
+      <div class="row-between" style="margin-bottom:4px;">
+        <span class="small muted">共发现 ${files.length} 个 ZIP（按最新修改时间排序）</span>
+        <button id="btnUploadAllBound" class="btn btn-primary btn-sm">一键全部导入 (${files.length})</button>
+      </div>
+      ${files.map((item, idx) => `
+        <div class="bound-zip-row">
+          <div>
+            <div class="bound-zip-name">${escapeHtml(item.name)}</div>
+            <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatExact(new Date(item.lastModified).toISOString()))}</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" data-bound-upload-idx="${idx}">导入上传</button>
+        </div>
+      `).join('')}
+    `;
+    const allBtn = $('btnUploadAllBound');
+    if (allBtn) {
+      allBtn.addEventListener('click', () => handleAutoUploadFiles(files.map((x) => x.file)));
+    }
+    listEl.querySelectorAll('[data-bound-upload-idx]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = files[Number(b.dataset.boundUploadIdx)];
+        if (item) handleAutoUploadFile(item.file);
+      });
+    });
+  }
+
+  async function openBoundPickModalForGame(g) {
+    $('boundPickTitle').textContent = `上传覆盖 · ${effectiveName(g)}`;
+    $('boundPickSub').textContent = `直接从固定目录「${state.boundDirHandle.name}」选择 ZIP`;
+    $('boundPickBody').innerHTML = '<div class="muted small">正在读取绑定目录...</div>';
+    openModal('boundPickModal');
+
+    const files = await listZipFilesInBoundDir(true);
+    if (files === null) {
+      $('boundPickBody').innerHTML = '<div class="muted small">未获得目录授权，可点下方按钮使用系统文件选择器。</div>';
+      return;
+    }
+    if (files.length === 0) {
+      $('boundPickBody').innerHTML = '<div class="muted small">绑定目录中暂无 .zip 文件，请先在 Eden 导出或点下方从其他目录选择。</div>';
+      return;
+    }
+    const nameTokens = [g.title_id, g.display_name, g.english_name, g.custom_alias].filter(Boolean).map((s) => s.toLowerCase());
+    $('boundPickBody').innerHTML = files.map((item, idx) => {
+      const lower = item.name.toLowerCase();
+      const matched = nameTokens.some((tok) => tok.length >= 2 && lower.includes(tok));
+      return `
+        <div class="bound-zip-row ${matched ? 'match' : ''}">
+          <div>
+            <div class="bound-zip-name">${matched ? '⭐ ' : ''}${escapeHtml(item.name)}</div>
+            <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatExact(new Date(item.lastModified).toISOString()))}</div>
+          </div>
+          <button class="btn btn-primary btn-sm" data-pick-bound-idx="${idx}">选此包上传</button>
+        </div>
+      `;
+    }).join('');
+    $('boundPickBody').querySelectorAll('[data-pick-bound-idx]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const item = files[Number(b.dataset.pickBoundIdx)];
+        closeAllModals();
+        if (item) await handleCardFileChosen(g, item.file);
+      });
+    });
+  }
+
+  $('btnBindDir').addEventListener('click', bindLocalDirectory);
+  $('btnRebindDir').addEventListener('click', bindLocalDirectory);
+  $('btnUnbindDir').addEventListener('click', async () => {
+    await clearDirHandle();
+    $('boundDirList').classList.add('hidden');
+    toast('已解绑本地固定目录', 'ok');
+  });
+  $('btnScanBoundDir').addEventListener('click', scanAndRenderBoundDir);
+  $('btnFallbackSystemPicker').addEventListener('click', () => {
+    closeAllModals();
+    $('cardUploadInput').value = '';
+    $('cardUploadInput').click();
+  });
+  $('btnCopyChromeFlag').addEventListener('click', () => {
+    copyText('chrome://flags/#unsafely-treat-insecure-origin-as-secure', '已复制 Chrome Flags 地址');
+  });
+  $('btnCopyGuideOrigin').addEventListener('click', () => {
+    copyText($('fsGuideOrigin').textContent, '已复制局域网源地址');
   });
 
   $('btnConfirmAsConflict').addEventListener('click', async () => {
@@ -548,7 +855,7 @@
     $('autoUploadInput').click();
   });
   $('autoUploadInput').addEventListener('change', (e) => {
-    handleAutoUploadFile(e.target.files[0]);
+    handleAutoUploadFiles(e.target.files);
   });
   ['dragenter', 'dragover'].forEach((ev) => {
     dropZone.addEventListener(ev, (e) => {
@@ -563,8 +870,9 @@
     });
   });
   dropZone.addEventListener('drop', (e) => {
-    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) handleAutoUploadFile(file);
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleAutoUploadFiles(e.dataTransfer.files);
+    }
   });
 
   // --- Conflict Modal ---
@@ -1052,6 +1360,12 @@
 
   // --- Boot ---
   async function init() {
+    const savedDir = await loadDirHandle();
+    if (savedDir && typeof window.showDirectoryPicker === 'function') {
+      state.boundDirHandle = savedDir;
+      await ensureDirPermission(savedDir, false);
+    }
+    renderBoundDirBar();
     await loadHealth();
     await loadGames();
     connectSSE();
