@@ -30,6 +30,10 @@ func IsVirtualInterfaceName(name string) bool {
 	if lower == "" {
 		return true
 	}
+	// Exact-match short virtual/game-accelerator adapter names (e.g. NetEase UU Booster).
+	if lower == "uu" || lower == "leigod" || strings.HasPrefix(lower, "uu ") || strings.HasPrefix(lower, "uu-") || strings.Contains(lower, "uu加速器") {
+		return true
+	}
 	for _, tok := range virtualAdapterTokens {
 		if tok == "tun" || tok == "tap" {
 			// Match whole word or prefix like "tun0", "tap0", "clash-tun" to avoid false positives.

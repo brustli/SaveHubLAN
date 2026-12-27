@@ -10,6 +10,7 @@ func TestVPNAndVirtualInterfaceFiltering(t *testing.T) {
 		"Clash", "Meta", "Mihomo TUN", "Wintun Userspace Tunnel",
 		"sing-box tun", "vEthernet (WSL)", "VMware Network Adapter VMnet8",
 		"Tailscale", "ZeroTier One", "tun0", "Bluetooth Network Connection",
+		"UU", "UU加速器",
 	}
 	for _, name := range virtuals {
 		if !IsVirtualInterfaceName(name) {
