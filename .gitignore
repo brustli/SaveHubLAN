@@ -13,8 +13,8 @@ agent.yaml
 /dist/
 /bin/
 *.exe
-savehub-agent
-savehub-server
+/savehub-agent
+/savehub-server
 
 # OS / IDE clutter
 .DS_Store

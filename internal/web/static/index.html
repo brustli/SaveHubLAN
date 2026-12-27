@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b101b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>SaveHub LAN · 局域网云存档中心</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <!-- Sticky Header -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <img src="/icon.svg" alt="SaveHub" class="brand-icon" />
+        <div>
+          <div class="brand-title">SaveHub LAN</div>
+          <div class="brand-sub">
+            <span id="sseDot" class="dot dot-muted"></span>
+            <span id="sseText">正在连接服务端...</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div id="deckPill" class="status-pill pill-muted" title="Steam Deck Agent 状态">
+          <span class="pill-dot"></span>
+          <span id="deckPillText">Deck: 检测中</span>
+        </div>
+        <div id="pcPill" class="status-pill pill-info hide-xs" title="PC 本机同步状态">
+          <span id="pcPillText">PC: 纯云端模式</span>
+        </div>
+        <button id="btnQR" class="icon-btn" title="手机扫码访问" aria-label="扫码">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2M20 14h1"/>
+          </svg>
+        </button>
+        <button id="btnSettings" class="icon-btn" title="设置与备份工具" aria-label="设置">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Auth Banner (only shown if server requires auth_token) -->
+    <section id="authCard" class="card auth-card hidden">
+      <h2>需要访问令牌</h2>
+      <p class="muted">此服务端已开启 <code>auth_token</code> 保护，请输入令牌继续访问。</p>
+      <div class="row-gap">
+        <input id="authTokenInput" type="password" class="input" placeholder="输入 auth_token" />
+        <button id="btnSaveAuth" class="btn btn-primary">确认登录</button>
+      </div>
+    </section>
+
+    <!-- Conflict Pinned Alert Banner -->
+    <section id="conflictBanner" class="conflict-banner hidden">
+      <div class="conflict-banner-body">
+        <div class="conflict-badge">⚠ 检测到存档冲突</div>
+        <div id="conflictBannerText" class="conflict-banner-text"></div>
+      </div>
+      <button id="btnOpenFirstConflict" class="btn btn-warning">立即对比裁决</button>
+    </section>
+
+    <!-- Hero One-Click Android Eden ZIP Upload -->
+    <section id="dropZone" class="dropzone">
+      <input id="autoUploadInput" type="file" accept=".zip,application/zip" hidden />
+      <div class="dropzone-left">
+        <div class="dropzone-icon">📦</div>
+        <div>
+          <div class="dropzone-title">一键导入手机 Eden 存档 ZIP</div>
+          <div class="dropzone-desc">选择或拖入手机 Eden 导出的压缩包，自动识别 16 位 TitleID 与中文名建档/更新，无需手填</div>
+        </div>
+      </div>
+      <button id="btnAutoUpload" class="btn btn-primary btn-lg">选择 ZIP 上传</button>
+    </section>
+
+    <!-- Toolbar: Search, Filters, Manual Add -->
+    <section class="toolbar">
+      <div class="search-wrap">
+        <svg class="search-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+        </svg>
+        <input id="searchInput" type="search" class="input search-input" placeholder="搜索中文名 / 英文名 / TitleID..." />
+      </div>
+      <div class="toolbar-right">
+        <label class="toggle-chip">
+          <input id="chkIgnored" type="checkbox" />
+          <span>含已忽略</span>
+        </label>
+        <label class="toggle-chip">
+          <input id="chkArchived" type="checkbox" />
+          <span>含已归档</span>
+        </label>
+        <button id="btnManualAdd" class="btn btn-secondary">+ 手动添加</button>
+      </div>
+    </section>
+
+    <!-- Game Cards Grid -->
+    <section id="gamesGrid" class="games-grid"></section>
+
+    <!-- Empty State -->
+    <section id="emptyState" class="empty-state hidden">
+      <div class="empty-emoji">🎮</div>
+      <h3>云端存档库还是空的</h3>
+      <p class="muted">把手机 Eden 导出的存档 ZIP 拖进上方区域，或等 Steam Deck 退出游戏后自动同步入库。</p>
+      <div class="row-gap center">
+        <button id="btnEmptyUpload" class="btn btn-primary">导入第一个存档 ZIP</button>
+        <button id="btnEmptyManual" class="btn btn-secondary">通过游戏名手动建档</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Hidden per-card upload input -->
+  <input id="cardUploadInput" type="file" accept=".zip,application/zip" hidden />
+
+  <!-- Modal Backdrop -->
+  <div id="modalBackdrop" class="modal-backdrop hidden"></div>
+
+  <!-- Conflict Side-by-Side Modal -->
+  <div id="conflictModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div>
+        <h3 id="conflictModalTitle">存档冲突比对裁决</h3>
+        <div id="conflictModalSub" class="muted small"></div>
+      </div>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body" id="conflictModalBody"></div>
+  </div>
+
+  <!-- History & Rollback Modal -->
+  <div id="historyModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div>
+        <h3 id="historyModalTitle">历史快照与回滚</h3>
+        <div id="historyModalSub" class="muted small"></div>
+      </div>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body" id="historyModalBody"></div>
+  </div>
+
+  <!-- Manual Add Game Modal -->
+  <div id="manualModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3>手动添加游戏</h3>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>检索离线 TitleDB 自动回填（中/英文名或 ID）</label>
+        <input id="tdbSearchInput" type="text" class="input" placeholder="例如：异界锁链 / 塞尔达 / ASTRAL" autocomplete="off" />
+        <div id="tdbSuggestions" class="suggestions hidden"></div>
+      </div>
+      <div class="form-group">
+        <label>16 位 TitleID（必填）</label>
+        <input id="manualTitleID" type="text" class="input mono" placeholder="01007300020FA000" maxlength="16" />
+      </div>
+      <div class="form-group">
+        <label>自定义别名（可选，留空默认使用 TitleDB 名称）</label>
+        <input id="manualAlias" type="text" class="input" placeholder="如：异界锁链（二周目）" />
+      </div>
+      <div class="form-group">
+        <label>初始存档 ZIP（可选，支持平铺或含 TitleID 外壳）</label>
+        <input id="manualZipFile" type="file" accept=".zip,application/zip" class="input" />
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" data-close>取消</button>
+      <button id="btnSubmitManual" class="btn btn-primary">确认入库</button>
+    </div>
+  </div>
+
+  <!-- Upload Confirmation Modal (when phone browser has no prior localStorage baseline) -->
+  <div id="uploadConfirmModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3>上传覆盖前安全确认</h3>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body" id="uploadConfirmBody"></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" data-close>取消</button>
+      <button id="btnConfirmAsConflict" class="btn btn-warning">作为冲突提交比对（推荐）</button>
+      <button id="btnConfirmForce" class="btn btn-danger">确认直接覆盖云端</button>
+    </div>
+  </div>
+
+  <!-- QR Code Modal -->
+  <div id="qrModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3>手机扫码直连 SaveHub LAN</h3>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body qr-body">
+      <div class="qr-box">
+        <img id="qrImage" src="/api/qr.svg" alt="LAN QR Code" />
+      </div>
+      <div id="qrUrlText" class="mono qr-url"></div>
+      <div id="qrExtraLinks" class="qr-extra"></div>
+      <p class="muted small">Android 浏览器打开后，点击右上角菜单「添加到主屏幕」即可像原生 App 一样使用。</p>
+      <button id="btnCopyLanUrl" class="btn btn-primary">复制局域网地址</button>
+    </div>
+  </div>
+
+  <!-- Settings & Tools Modal -->
+  <div id="settingsModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3>系统状态、Steam Deck 安装与备份工具</h3>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body settings-body">
+      <div class="info-grid" id="settingsStats"></div>
+
+      <div class="settings-section">
+        <h4>Steam Deck 局域网一行安装命令</h4>
+        <p class="muted small">在 Steam Deck 桌面模式打开 Konsole 终端粘贴执行，自动下载 <code>savehub-agent</code> 并注册 <code>systemd --user</code> 开机与游戏模式后台自启：</p>
+        <div class="code-copy-box">
+          <code id="deckInstallCmd">curl -sSL ...</code>
+          <button id="btnCopyDeckCmd" class="btn btn-secondary btn-sm">复制</button>
+        </div>
+        <div id="deckBinHint" class="small muted"></div>
+      </div>
+
+      <div class="settings-section">
+        <h4>离线游戏名库（TitleDB）</h4>
+        <div class="row-between">
+          <div id="tdbStatusText" class="muted small">已加载离线游戏库</div>
+          <button id="btnRefreshTitleDB" class="btn btn-secondary btn-sm">在线更新 TitleDB</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h4>全量灾备打包</h4>
+        <div class="row-between">
+          <div class="muted small">将所有活跃游戏的最新存档与清单一次性打包下载为单个 ZIP</div>
+          <a id="btnExportAll" href="/api/backup/export-all" class="btn btn-primary btn-sm">一键全量导出</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename Alias Modal -->
+  <div id="renameModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3>编辑游戏显示名称</h3>
+      <button class="modal-close" data-close>&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label id="renameLabel">自定义别名（留空恢复 TitleDB 名称）</label>
+        <input id="renameInput" type="text" class="input" placeholder="输入你习惯的名称" />
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" data-close>取消</button>
+      <button id="btnSaveRename" class="btn btn-primary">保存</button>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

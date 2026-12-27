@@ -1,0 +1,17 @@
+{
+  "name": "SaveHub LAN",
+  "short_name": "SaveHub",
+  "description": "Switch 模拟器三端局域网云存档中心",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b101b",
+  "theme_color": "#0b101b",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,805 @@
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"savehub/internal/adapter"
+	"savehub/internal/config"
+	"savehub/internal/model"
+	"savehub/internal/netutil"
+	"savehub/internal/qr"
+	"savehub/internal/sse"
+	"savehub/internal/vault"
+	"savehub/internal/watcher"
+	"savehub/internal/ziputil"
+)
+
+const ServerVersion = "0.2.0-m2"
+
+// AgentStatus tracks Steam Deck Agent's latest heartbeat report.
+type AgentStatus struct {
+	Online      bool      `json:"online"`
+	DeviceName  string    `json:"device_name,omitempty"`
+	Hostname    string    `json:"hostname,omitempty"`
+	EdenRunning bool      `json:"eden_running"`
+	SaveRoot    string    `json:"save_root,omitempty"`
+	SyncedGames int       `json:"synced_games"`
+	LastSeenAt  time.Time `json:"last_seen_at,omitempty"`
+	AgoSeconds  int64     `json:"ago_seconds"`
+}
+
+// HealthResponse is returned by GET /api/health.
+type HealthResponse struct {
+	Status           string               `json:"status"`
+	Version          string               `json:"version"`
+	Now              time.Time            `json:"now"`
+	Port             int                  `json:"port"`
+	AuthEnabled      bool                 `json:"auth_enabled"`
+	MDNSEnabled      bool                 `json:"mdns_enabled"`
+	MDNSHostname     string               `json:"mdns_hostname,omitempty"`
+	VaultDir         string               `json:"vault_dir"`
+	PrimaryLANURL    string               `json:"primary_lan_url"`
+	LANAddresses     []netutil.LANAddress `json:"lan_addresses"`
+	DeckInstallCmd   string               `json:"deck_install_cmd"`
+	DeckAgentBuilt   bool                 `json:"deck_agent_built"`
+	TitleDBCount     int                  `json:"titledb_count"`
+	GameCount        int                  `json:"game_count"`
+	ConflictCount    int                  `json:"conflict_count"`
+	SSEClients       int                  `json:"sse_clients"`
+	PCWatcher        watcher.Status       `json:"pc_watcher"`
+	DeckAgent        AgentStatus          `json:"deck_agent"`
+}
+
+// Server ties together the Vault, SSE hub, optional PC watcher, REST API, and embedded Web UI.
+type Server struct {
+	cfg     config.ServerConfig
+	vault   *vault.Vault
+	hub     *sse.Hub
+	watcher *watcher.LocalWatcher
+	webFS   fs.FS
+
+	mu            sync.RWMutex
+	deckHeartbeat AgentStatus
+	onConflict    func(game model.GameMeta)
+	onStateChange func()
+}
+
+// New constructs the SaveHub HTTP server.
+func New(cfg config.ServerConfig, v *vault.Vault, hub *sse.Hub, w *watcher.LocalWatcher, webFS fs.FS) *Server {
+	return &Server{
+		cfg:     cfg,
+		vault:   v,
+		hub:     hub,
+		watcher: w,
+		webFS:   webFS,
+	}
+}
+
+// SetTrayHooks registers optional callbacks for Windows System Tray status/notification updates.
+func (s *Server) SetTrayHooks(onConflict func(model.GameMeta), onStateChange func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onConflict = onConflict
+	s.onStateChange = onStateChange
+}
+
+// PrimaryLANURL returns the best detected physical LAN URL or localhost fallback.
+func (s *Server) PrimaryLANURL() string {
+	addrs := netutil.DetectPhysicalLANAddresses(s.cfg.Port)
+	if len(addrs) > 0 {
+		return addrs[0].URL
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", s.cfg.Port)
+}
+
+// DeckStatus returns live online/offline status computed from the last Deck heartbeat.
+func (s *Server) DeckStatus() AgentStatus {
+	s.mu.RLock()
+	st := s.deckHeartbeat
+	s.mu.RUnlock()
+
+	if st.LastSeenAt.IsZero() {
+		st.Online = false
+		st.AgoSeconds = -1
+		return st
+	}
+	age := time.Since(st.LastSeenAt)
+	st.AgoSeconds = int64(age.Seconds())
+	st.Online = age <= 75*time.Second
+	return st
+}
+
+// ConflictCount counts games currently in conflict state.
+func (s *Server) ConflictCount() int {
+	games, err := s.vault.ListGames(true, false)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, g := range games {
+		if g.Status == model.StatusConflict || g.ConflictCount > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// Handler returns the complete HTTP handler with routing and optional token auth.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public / LAN endpoints (auth middleware checks token when cfg.AuthToken != "").
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/games", s.handleListGames)
+	mux.HandleFunc("POST /api/games", s.handleCreateGame)
+	mux.HandleFunc("POST /api/upload/auto", s.handleUploadAuto)
+	mux.HandleFunc("PATCH /api/games/{platform}/{title_id}", s.handlePatchGame)
+	mux.HandleFunc("DELETE /api/games/{platform}/{title_id}", s.handleDeleteGame)
+	mux.HandleFunc("GET /api/games/{platform}/{title_id}/download", s.handleDownloadGame)
+	mux.HandleFunc("POST /api/games/{platform}/{title_id}/upload", s.handleUploadGame)
+	mux.HandleFunc("GET /api/games/{platform}/{title_id}/history", s.handleGetHistory)
+	mux.HandleFunc("POST /api/games/{platform}/{title_id}/rollback", s.handleRollback)
+	mux.HandleFunc("POST /api/games/{platform}/{title_id}/resolve-conflict", s.handleResolveConflict)
+	mux.HandleFunc("GET /api/backup/export-all", s.handleExportAll)
+	mux.HandleFunc("GET /api/titledb/search", s.handleTitleDBSearch)
+	mux.HandleFunc("POST /api/titledb/refresh", s.handleTitleDBRefresh)
+	mux.HandleFunc("POST /api/agent/heartbeat", s.handleAgentHeartbeat)
+	mux.HandleFunc("GET /api/qr.svg", s.handleQRSVG)
+	mux.Handle("GET /api/events", s.hub)
+
+	// Steam Deck LAN one-line installer routes.
+	mux.HandleFunc("GET /install-deck.sh", s.handleInstallDeckScript)
+	mux.HandleFunc("GET /downloads/savehub-agent", s.handleDownloadDeckAgent)
+
+	// Embedded mobile-first PWA Web UI.
+	if s.webFS != nil {
+		fileServer := http.FileServer(http.FS(s.webFS))
+		mux.Handle("/", fileServer)
+	}
+
+	return s.authMiddleware(corsMiddleware(mux))
+}
+
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.AuthToken == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Allow static UI assets and manifest to load so the browser can prompt for the token cleanly.
+		if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/downloads/savehub-agent" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Allow /api/health to report auth_enabled=true without leaking sensitive details.
+		if r.URL.Path == "/api/health" && r.Method == http.MethodGet {
+			if !s.hasValidToken(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"code":         "AUTH_REQUIRED",
+					"error":        "需要访问令牌（auth_token）",
+					"auth_enabled": true,
+				})
+				return
+			}
+		}
+		if !s.hasValidToken(r) {
+			writeAPIError(w, http.StatusUnauthorized, "AUTH_REQUIRED", "未授权：请提供有效的 auth_token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) hasValidToken(r *http.Request) bool {
+	want := []byte(s.cfg.AuthToken)
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		got := []byte(strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")))
+		if subtle.ConstantTimeCompare(got, want) == 1 {
+			return true
+		}
+	}
+	if q := r.URL.Query().Get("token"); q != "" {
+		if subtle.ConstantTimeCompare([]byte(q), want) == 1 {
+			return true
+		}
+	}
+	if c, err := r.Cookie("savehub_token"); err == nil {
+		if subtle.ConstantTimeCompare([]byte(c.Value), want) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	lanAddrs := netutil.DetectPhysicalLANAddresses(s.cfg.Port)
+	primary := s.PrimaryLANURL()
+
+	games, _ := s.vault.ListGames(true, false)
+	conflicts := 0
+	for _, g := range games {
+		if g.Status == model.StatusConflict || g.ConflictCount > 0 {
+			conflicts++
+		}
+	}
+
+	var pcStatus watcher.Status
+	if s.watcher != nil {
+		pcStatus = s.watcher.Status()
+	} else {
+		pcStatus = watcher.Status{Mode: "vault_only", Installed: false, Message: "纯云端存储中心模式"}
+	}
+
+	_, agentErr := os.Stat(filepath.Join(s.cfg.AgentBinDir, "savehub-agent"))
+	installCmd := fmt.Sprintf("curl -sSL %s/install-deck.sh | bash", primary)
+	if s.cfg.AuthToken != "" {
+		installCmd = fmt.Sprintf(`curl -sSL -H "Authorization: Bearer %s" %s/install-deck.sh | bash`, s.cfg.AuthToken, primary)
+	}
+
+	writeJSON(w, http.StatusOK, HealthResponse{
+		Status:         "ok",
+		Version:        ServerVersion,
+		Now:            time.Now().UTC(),
+		Port:           s.cfg.Port,
+		AuthEnabled:    s.cfg.AuthToken != "",
+		MDNSEnabled:    s.cfg.MDNS.Enabled,
+		MDNSHostname:   s.cfg.MDNS.Hostname,
+		VaultDir:       s.vault.RootDir(),
+		PrimaryLANURL:  primary,
+		LANAddresses:   lanAddrs,
+		DeckInstallCmd: installCmd,
+		DeckAgentBuilt: agentErr == nil,
+		TitleDBCount:   s.vault.TitleDB().Count(),
+		GameCount:      len(games),
+		ConflictCount:  conflicts,
+		SSEClients:     s.hub.ClientCount(),
+		PCWatcher:      pcStatus,
+		DeckAgent:      s.DeckStatus(),
+	})
+}
+
+func (s *Server) handleListGames(w http.ResponseWriter, r *http.Request) {
+	includeIgnored := r.URL.Query().Get("include_ignored") == "true"
+	includeArchived := r.URL.Query().Get("include_archived") == "true"
+	games, err := s.vault.ListGames(includeIgnored, includeArchived)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "LIST_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"games": games,
+		"total": len(games),
+	})
+}
+
+func (s *Server) handleUploadAuto(w http.ResponseWriter, r *http.Request) {
+	tmpZip, formVals, err := s.receiveMultipartZip(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_UPLOAD", err.Error())
+		return
+	}
+	defer os.Remove(tmpZip)
+
+	opts := model.UploadOptions{
+		Platform:     defaultString(formVals["platform"], model.PlatformEden),
+		SourceDevice: defaultString(formVals["source_device"], "android"),
+		BaseHash:     formVals["base_hash"],
+		Force:        formVals["force"] == "true" || formVals["force"] == "1",
+		CustomAlias:  formVals["custom_alias"],
+	}
+
+	// If the mobile browser supplied per-game localStorage base_hashes map, resolve base_hash
+	// once the archive's TitleID is detected during auto-upload.
+	if opts.BaseHash == "" && formVals["base_hashes"] != "" {
+		var bhMap map[string]string
+		if json.Unmarshal([]byte(formVals["base_hashes"]), &bhMap) == nil && len(bhMap) > 0 {
+			tmpPeek := tmpZip + ".peek"
+			if peek, peekErr := ziputil.SanitizeZipFile(tmpZip, tmpPeek, ziputil.SanitizeOptions{MaxTotalBytes: int64(s.cfg.MaxUploadMB) << 20}); peekErr == nil {
+				_ = os.Remove(tmpPeek)
+				if peek.DetectedTitleID != "" {
+					if h, ok := bhMap[opts.Platform+":"+peek.DetectedTitleID]; ok {
+						opts.BaseHash = h
+					} else if h, ok := bhMap[peek.DetectedTitleID]; ok {
+						opts.BaseHash = h
+					}
+				}
+			} else {
+				_ = os.Remove(tmpPeek)
+			}
+		}
+	}
+
+	res, err := s.vault.UploadAuto(tmpZip, opts)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.handleUploadSideEffects(res, opts.SourceDevice)
+	status := http.StatusOK
+	if res.Outcome == model.OutcomeCreated {
+		status = http.StatusCreated
+	} else if res.Outcome == model.OutcomeConflict {
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handleCreateGame(w http.ResponseWriter, r *http.Request) {
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		tmpZip, formVals, err := s.receiveMultipartZipOptional(r)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_UPLOAD", err.Error())
+			return
+		}
+		if tmpZip != "" {
+			defer os.Remove(tmpZip)
+		}
+		platform := defaultString(formVals["platform"], model.PlatformEden)
+		titleID := strings.TrimSpace(formVals["title_id"])
+		alias := strings.TrimSpace(formVals["custom_alias"])
+		device := defaultString(formVals["source_device"], "android")
+		res, err := s.vault.CreateGame(platform, titleID, alias, device, tmpZip)
+		if err != nil {
+			s.writeUploadError(w, err)
+			return
+		}
+		s.handleUploadSideEffects(res, device)
+		writeJSON(w, http.StatusCreated, res)
+		return
+	}
+
+	var body struct {
+		Platform     string `json:"platform"`
+		TitleID      string `json:"title_id"`
+		CustomAlias  string `json:"custom_alias"`
+		SourceDevice string `json:"source_device"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求体 JSON 格式错误")
+		return
+	}
+	platform := defaultString(body.Platform, model.PlatformEden)
+	device := defaultString(body.SourceDevice, "web-ui")
+	res, err := s.vault.CreateGame(platform, body.TitleID, body.CustomAlias, device, "")
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.hub.Broadcast("game_updated", res.Game)
+	s.notifyTrayState()
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleUploadGame(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+
+	tmpZip, formVals, err := s.receiveMultipartZip(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_UPLOAD", err.Error())
+		return
+	}
+	defer os.Remove(tmpZip)
+
+	opts := model.UploadOptions{
+		Platform:     platform,
+		TitleID:      titleID,
+		SourceDevice: defaultString(formVals["source_device"], "android"),
+		BaseHash:     formVals["base_hash"],
+		Force:        formVals["force"] == "true" || formVals["force"] == "1",
+		CustomAlias:  formVals["custom_alias"],
+	}
+
+	res, err := s.vault.UploadFromZip(tmpZip, opts)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.handleUploadSideEffects(res, opts.SourceDevice)
+	status := http.StatusOK
+	if res.Outcome == model.OutcomeCreated {
+		status = http.StatusCreated
+	} else if res.Outcome == model.OutcomeConflict {
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handleDownloadGame(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+	format := defaultString(r.URL.Query().Get("format"), model.FormatEdenAndroid)
+	if format != model.FormatEdenAndroid && format != model.FormatFlat {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_FORMAT", "format 仅支持 eden_android 或 flat")
+		return
+	}
+
+	meta, err := s.vault.GetGame(platform, titleID)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	if meta.Revision == 0 {
+		writeAPIError(w, http.StatusNotFound, "NO_SAVE", "该游戏尚未上传任何存档")
+		return
+	}
+
+	filename := vault.SafeDownloadFilename(meta)
+	if format == model.FormatFlat {
+		filename = strings.TrimSuffix(filename, ".zip") + "_flat.zip"
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+		asciiFallbackFilename(meta, format), url.PathEscape(filename)))
+	w.Header().Set("X-Content-Hash", meta.ContentHash)
+	w.Header().Set("X-Revision", strconv.Itoa(meta.Revision))
+	w.Header().Set("X-Title-Id", meta.TitleID)
+	w.Header().Set("X-Download-Format", format)
+
+	if _, err := s.vault.Download(platform, titleID, format, w); err != nil {
+		log.Printf("[http] download %s/%s failed: %v", platform, titleID, err)
+	}
+}
+
+func (s *Server) handlePatchGame(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+
+	var opts model.PatchGameOptions
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&opts); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求体 JSON 格式错误")
+		return
+	}
+	meta, err := s.vault.PatchGame(platform, titleID, opts)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.hub.Broadcast("game_updated", meta)
+	s.notifyTrayState()
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (s *Server) handleDeleteGame(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("confirm") != "true" {
+		writeAPIError(w, http.StatusBadRequest, "CONFIRM_REQUIRED", "彻底删除需要明确携带 ?confirm=true")
+		return
+	}
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+	if err := s.vault.DeleteGame(platform, titleID); err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.hub.Broadcast("game_deleted", map[string]string{
+		"platform": platform,
+		"title_id": strings.ToUpper(titleID),
+	})
+	s.notifyTrayState()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+	resp, err := s.vault.GetHistory(platform, titleID)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+	var body struct {
+		Filename     string `json:"filename"`
+		SourceDevice string `json:"source_device"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求体 JSON 格式错误")
+		return
+	}
+	actor := defaultString(body.SourceDevice, "web-ui")
+	meta, err := s.vault.Rollback(platform, titleID, body.Filename, actor)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.hub.Broadcast("game_updated", meta)
+	if s.watcher != nil {
+		s.watcher.NotifyRemoteUpdate(meta.Platform, meta.TitleID, actor)
+	}
+	s.notifyTrayState()
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (s *Server) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+	var body struct {
+		ConflictID string `json:"conflict_id"`
+		Action     string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求体 JSON 格式错误")
+		return
+	}
+	meta, err := s.vault.ResolveConflict(platform, titleID, body.ConflictID, body.Action)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+	s.hub.Broadcast("conflict_resolved", meta)
+	s.hub.Broadcast("game_updated", meta)
+	if s.watcher != nil {
+		s.watcher.NotifyRemoteUpdate(meta.Platform, meta.TitleID, "conflict-resolver")
+	}
+	s.notifyTrayState()
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (s *Server) handleExportAll(w http.ResponseWriter, r *http.Request) {
+	filename := fmt.Sprintf("SaveHubLAN_FullBackup_%s.zip", time.Now().Format("20060102_150405"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	if _, err := s.vault.ExportAll(w); err != nil {
+		log.Printf("[http] export-all failed: %v", err)
+	}
+}
+
+func (s *Server) handleTitleDBSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 100 {
+			limit = n
+		}
+	}
+	items := s.vault.TitleDB().Search(q, limit)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"total": s.vault.TitleDB().Count(),
+	})
+}
+
+func (s *Server) handleTitleDBRefresh(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	updatedEntries, err := s.vault.TitleDB().RefreshFromURLs(ctx, nil, "", "")
+	if err != nil {
+		writeAPIError(w, http.StatusBadGateway, "TITLEDB_REFRESH_FAILED", "在线更新 TitleDB 失败（可检查网络或代理状态）："+err.Error())
+		return
+	}
+	renamedGames, _ := s.vault.RefreshDisplayNames()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated_entries": updatedEntries,
+		"renamed_games":   renamedGames,
+		"total_entries":   s.vault.TitleDB().Count(),
+	})
+}
+
+func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DeviceName  string `json:"device_name"`
+		Hostname    string `json:"hostname"`
+		EdenRunning bool   `json:"eden_running"`
+		SaveRoot    string `json:"save_root"`
+		SyncedGames int    `json:"synced_games"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "心跳 JSON 格式错误")
+		return
+	}
+	now := time.Now().UTC()
+	st := AgentStatus{
+		Online:      true,
+		DeviceName:  defaultString(body.DeviceName, "steam-deck"),
+		Hostname:    body.Hostname,
+		EdenRunning: body.EdenRunning,
+		SaveRoot:    body.SaveRoot,
+		SyncedGames: body.SyncedGames,
+		LastSeenAt:  now,
+		AgoSeconds:  0,
+	}
+	s.mu.Lock()
+	s.deckHeartbeat = st
+	s.mu.Unlock()
+
+	s.hub.Broadcast("agent_heartbeat", st)
+	s.notifyTrayState()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"now": now,
+	})
+}
+
+func (s *Server) handleQRSVG(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("text"))
+	if target == "" {
+		target = s.PrimaryLANURL()
+	}
+	svg, err := qr.GenerateSVG(target)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "QR_FAILED", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(svg))
+}
+
+func (s *Server) handleUploadSideEffects(res model.UploadResult, sourceDevice string) {
+	switch res.Outcome {
+	case model.OutcomeCreated, model.OutcomeFastForward:
+		s.hub.Broadcast("game_updated", res.Game)
+		if s.watcher != nil {
+			s.watcher.NotifyRemoteUpdate(res.Game.Platform, res.Game.TitleID, sourceDevice)
+		}
+		s.notifyTrayState()
+	case model.OutcomeConflict:
+		s.hub.Broadcast("conflict_detected", map[string]any{
+			"game":     res.Game,
+			"conflict": res.Conflict,
+		})
+		s.mu.RLock()
+		onConf := s.onConflict
+		s.mu.RUnlock()
+		if onConf != nil {
+			onConf(res.Game)
+		}
+		s.notifyTrayState()
+	}
+}
+
+func (s *Server) notifyTrayState() {
+	s.mu.RLock()
+	fn := s.onStateChange
+	s.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (s *Server) receiveMultipartZip(r *http.Request) (string, map[string]string, error) {
+	tmp, vals, err := s.receiveMultipartZipOptional(r)
+	if err != nil {
+		return "", nil, err
+	}
+	if tmp == "" {
+		return "", nil, errors.New("缺少上传文件字段 file")
+	}
+	return tmp, vals, nil
+}
+
+func (s *Server) receiveMultipartZipOptional(r *http.Request) (string, map[string]string, error) {
+	maxBytes := int64(s.cfg.MaxUploadMB+32) << 20
+	r.Body = http.MaxBytesReader(nil, r.Body, maxBytes)
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return "", nil, fmt.Errorf("解析上传表单失败: %w", err)
+	}
+
+	vals := make(map[string]string)
+	var tmpPath string
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if tmpPath != "" {
+				_ = os.Remove(tmpPath)
+			}
+			return "", nil, fmt.Errorf("读取上传流失败: %w", err)
+		}
+		name := part.FormName()
+		if name == "file" {
+			f, err := os.CreateTemp("", "savehub-upload-*.zip")
+			if err != nil {
+				_ = part.Close()
+				return "", nil, err
+			}
+			tmpPath = f.Name()
+			_, copyErr := io.Copy(f, part)
+			closeErr := f.Close()
+			_ = part.Close()
+			if copyErr != nil || closeErr != nil {
+				_ = os.Remove(tmpPath)
+				return "", nil, fmt.Errorf("保存临时上传文件失败")
+			}
+		} else {
+			b, _ := io.ReadAll(io.LimitReader(part, 16*1024))
+			_ = part.Close()
+			vals[name] = strings.TrimSpace(string(b))
+		}
+	}
+	return tmpPath, vals, nil
+}
+
+func (s *Server) writeUploadError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ziputil.ErrTitleIDMismatch):
+		writeAPIError(w, http.StatusBadRequest, "TITLE_ID_MISMATCH",
+			"跨游戏存档拦截：压缩包内的 TitleID 与当前游戏卡片不一致（"+err.Error()+"）")
+	case errors.Is(err, ziputil.ErrMultipleTitlesInZip):
+		writeAPIError(w, http.StatusBadRequest, "MULTIPLE_TITLES",
+			"压缩包内包含多个游戏的 TitleID 目录，请单独导出单个游戏存档后再上传")
+	case errors.Is(err, vault.ErrTitleIDNotDetected):
+		writeAPIError(w, http.StatusBadRequest, "TITLE_ID_NOT_DETECTED",
+			"未能从压缩包内自动识别 16 位 TitleID（该包为无外壳平铺文件），请使用「手动添加游戏」或在对应游戏卡片上点击上传")
+	case errors.Is(err, ziputil.ErrPathTraversal), errors.Is(err, ziputil.ErrSymlinkNotAllowed):
+		writeAPIError(w, http.StatusBadRequest, "UNSAFE_ARCHIVE", "压缩包包含非法路径或符号链接，已被安全拦截")
+	case errors.Is(err, ziputil.ErrEmptyArchive):
+		writeAPIError(w, http.StatusBadRequest, "EMPTY_ARCHIVE", "压缩包内没有有效存档文件，拒绝覆盖云端存档")
+	case errors.Is(err, ziputil.ErrTooLarge), errors.Is(err, ziputil.ErrTooManyFiles):
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "ARCHIVE_TOO_LARGE", err.Error())
+	case errors.Is(err, ziputil.ErrInvalidZip):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ZIP", "不是有效的 ZIP 存档包："+err.Error())
+	case errors.Is(err, adapter.ErrInvalidTitleID), errors.Is(err, adapter.ErrInvalidPlatform):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ID", err.Error())
+	case errors.Is(err, vault.ErrGameNotFound), errors.Is(err, vault.ErrHistoryNotFound), errors.Is(err, vault.ErrConflictNotFound):
+		writeAPIError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, vault.ErrGameAlreadyExists):
+		writeAPIError(w, http.StatusConflict, "ALREADY_EXISTS", "该游戏已在云端存档库中存在")
+	case errors.Is(err, vault.ErrInvalidAction):
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ACTION", err.Error())
+	default:
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+	}
+}
+
+func asciiFallbackFilename(meta model.GameMeta, format string) string {
+	suffix := ""
+	if format == model.FormatFlat {
+		suffix = "_flat"
+	}
+	return fmt.Sprintf("%s_rev%d%s.zip", meta.TitleID, meta.Revision, suffix)
+}
+
+func defaultString(val, fallback string) string {
+	if strings.TrimSpace(val) == "" {
+		return fallback
+	}
+	return strings.TrimSpace(val)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeAPIError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"code":  code,
+		"error": msg,
+	})
+}
