@@ -790,16 +790,40 @@ func (v *Vault) RefreshDisplayNames() (int, error) {
 	return updated, nil
 }
 
-// SafeDownloadFilename formats a clean cross-platform download filename like
-// "异界锁链_01007300020FA000_rev4.zip".
+// SafeDownloadFilename formats a top-sorted, self-describing cross-platform download filename:
+// "00_云端最新_异界锁链_rev4_1227-2115_Deck_01007300020FA000.zip".
 func SafeDownloadFilename(meta model.GameMeta) string {
 	name := strings.TrimSpace(meta.EffectiveName())
 	name = unsafeFileCharsRe.ReplaceAllString(name, "_")
 	name = strings.Trim(name, " ._")
-	if name == "" || strings.EqualFold(name, meta.TitleID) {
-		return fmt.Sprintf("%s_rev%d.zip", meta.TitleID, meta.Revision)
+
+	ts := meta.UpdatedAt.Local()
+	if ts.IsZero() {
+		ts = time.Now()
 	}
-	return fmt.Sprintf("%s_%s_rev%d.zip", name, meta.TitleID, meta.Revision)
+	timeTag := ts.Format("0102-1504")
+	devTag := shortDeviceTag(meta.SourceDevice)
+
+	if name == "" || strings.EqualFold(name, meta.TitleID) {
+		return fmt.Sprintf("00_云端最新_rev%d_%s_%s_%s.zip", meta.Revision, timeTag, devTag, meta.TitleID)
+	}
+	return fmt.Sprintf("00_云端最新_%s_rev%d_%s_%s_%s.zip", name, meta.Revision, timeTag, devTag, meta.TitleID)
+}
+
+func shortDeviceTag(dev string) string {
+	d := strings.ToLower(strings.TrimSpace(dev))
+	switch {
+	case strings.Contains(d, "deck") || strings.Contains(d, "steamos"):
+		return "Deck"
+	case strings.Contains(d, "android") || strings.Contains(d, "phone"):
+		return "Android"
+	case d == "pc" || strings.Contains(d, "win"):
+		return "PC"
+	case d == "" || d == "unknown":
+		return "Cloud"
+	default:
+		return sanitizeDevice(dev)
+	}
 }
 
 // --- Internal helpers ---

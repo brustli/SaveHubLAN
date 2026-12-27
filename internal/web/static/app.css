@@ -309,6 +309,13 @@ code, .mono {
 }
 .bound-zip-name { font-size: 0.86rem; font-weight: 600; word-break: break-all; }
 .bound-zip-meta { font-size: 0.76rem; color: var(--muted); }
+.bound-zip-row.is-cloud { opacity: 0.72; background: rgba(11, 16, 27, 0.32); }
+.bound-group-title { font-size: 0.8rem; font-weight: 600; color: #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bound-cloud-details { margin-top: 6px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.bound-cloud-details summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); user-select: none; }
+.bound-cloud-details[open] summary { margin-bottom: 6px; }
+.inline-check { display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; color: var(--muted); cursor: pointer; user-select: none; }
+.inline-check input { accent-color: var(--primary); }
 
 /* Toolbar */
 .toolbar {

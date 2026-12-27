@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,8 +208,9 @@ func TestVaultRealAstralChainAndroidZip(t *testing.T) {
 	if res.Game.DisplayName != "异界锁链" || res.Game.FileCount != 3 || res.Game.TotalBytes != 17168576 {
 		t.Fatalf("unexpected real game metadata: %+v", res.Game)
 	}
-	if SafeDownloadFilename(res.Game) != "异界锁链_01007300020FA000_rev1.zip" {
-		t.Fatalf("unexpected download filename: %q", SafeDownloadFilename(res.Game))
+	dlName := SafeDownloadFilename(res.Game)
+	if !strings.HasPrefix(dlName, "00_云端最新_异界锁链_rev1_") || !strings.HasSuffix(dlName, "_Android_01007300020FA000.zip") {
+		t.Fatalf("unexpected download filename: %q", dlName)
 	}
 
 	// 2. Download in Android Eden format and verify <TitleID>/ wrapper + zip.Store.

@@ -80,7 +80,7 @@
       </div>
       <div class="dropzone-actions">
         <button id="btnAutoUpload" class="btn btn-primary btn-lg">选择 ZIP 上传</button>
-        <button id="btnBindDir" class="btn btn-secondary btn-lg" title="绑定本地固定目录，告别每次从根目录翻找">📂 绑定固定目录</button>
+        <button id="btnBindDir" class="btn btn-secondary btn-lg" title="绑定本地固定目录，上传读取与下载保存共用此目录">📂 绑定上传/下载目录</button>
       </div>
     </section>
 
@@ -88,9 +88,9 @@
     <section id="boundDirBar" class="bound-dir-bar hidden">
       <div class="bound-dir-head">
         <div class="row-gap">
-          <span class="badge badge-synced" id="boundDirBadge">📂 已绑定目录</span>
+          <span class="badge badge-synced" id="boundDirBadge">📂 上传/下载共用目录</span>
           <strong id="boundDirName" class="mono"></strong>
-          <span id="boundDirHint" class="muted small">下载将直接写入此目录，上传直接从这里读取</span>
+          <span id="boundDirHint" class="muted small">下载自动直写并清理旧云端包 · 扫描自动区分 Eden 导出包</span>
         </div>
         <div class="row-gap">
           <button id="btnScanBoundDir" class="btn btn-primary btn-sm">🔍 扫描目录 ZIP</button>

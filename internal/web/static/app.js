@@ -3,9 +3,88 @@
 
   const STORAGE_BASES_KEY = 'savehub_lan_downloaded_bases_v1';
   const STORAGE_TOKEN_KEY = 'savehub_lan_auth_token_v1';
+  const STORAGE_AUTOCLEAN_KEY = 'savehub_lan_autoclean_export_v1';
+  const CLOUD_PREFIX = '00_云端最新_';
   const IDB_NAME = 'savehub_lan_fs_v1';
   const IDB_STORE = 'handles';
   const IDB_DIR_KEY = 'sync_dir';
+
+  function isCloudDownloadFilename(name) {
+    if (!name) return false;
+    if (name.startsWith(CLOUD_PREFIX)) return true;
+    // Also recognize legacy SaveHub download filenames: <name>_<16hex>_revN(_flat)?.zip
+    return /_[0-9A-Fa-f]{16}_rev\d+(_flat)?\.zip$/i.test(name);
+  }
+
+  function isAutoCleanExportsEnabled() {
+    return localStorage.getItem(STORAGE_AUTOCLEAN_KEY) === '1';
+  }
+
+  function setAutoCleanExportsEnabled(enabled) {
+    localStorage.setItem(STORAGE_AUTOCLEAN_KEY, enabled ? '1' : '0');
+  }
+
+  function shortDeviceTag(dev) {
+    const d = (dev || '').toLowerCase();
+    if (d.includes('deck') || d.includes('steamos')) return 'Deck';
+    if (d.includes('android') || d.includes('phone')) return 'Android';
+    if (d === 'pc' || d.includes('win')) return 'PC';
+    return d ? d.replace(/[^a-zA-Z0-9_-]+/g, '') : 'Cloud';
+  }
+
+  function formatCompactTimeTag(iso) {
+    const d = iso ? new Date(iso) : new Date();
+    const ok = !Number.isNaN(d.getTime()) && d.getFullYear() >= 1980 ? d : new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(ok.getMonth() + 1)}${pad(ok.getDate())}-${pad(ok.getHours())}${pad(ok.getMinutes())}`;
+  }
+
+  function buildCloudDownloadFilename(g, format) {
+    const safeName = effectiveName(g).replace(/[\\/:*?"<>|]+/g, '_').replace(/^[ ._]+|[ ._]+$/g, '');
+    const timeTag = formatCompactTimeTag(g.updated_at);
+    const devTag = shortDeviceTag(g.source_device);
+    const suffix = format === 'flat' ? '_flat.zip' : '.zip';
+    if (!safeName || safeName.toUpperCase() === g.title_id.toUpperCase()) {
+      return `${CLOUD_PREFIX}rev${g.revision}_${timeTag}_${devTag}_${g.title_id}${suffix}`;
+    }
+    return `${CLOUD_PREFIX}${safeName}_rev${g.revision}_${timeTag}_${devTag}_${g.title_id}${suffix}`;
+  }
+
+  async function cleanupOldCloudDownloadsInBoundDir(titleID, keepFilename) {
+    if (!state.boundDirHandle || !titleID) return 0;
+    const upperTID = titleID.toUpperCase();
+    const toRemove = [];
+    try {
+      for await (const entry of state.boundDirHandle.values()) {
+        if (entry.kind !== 'file' || entry.name === keepFilename) continue;
+        if (isCloudDownloadFilename(entry.name) && entry.name.toUpperCase().includes(upperTID)) {
+          toRemove.push(entry.name);
+        }
+      }
+      let removed = 0;
+      for (const fname of toRemove) {
+        try {
+          await state.boundDirHandle.removeEntry(fname);
+          removed++;
+        } catch {}
+      }
+      return removed;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function removeBoundDirFile(filename) {
+    if (!state.boundDirHandle || !filename) return false;
+    try {
+      const ok = await ensureDirPermission(state.boundDirHandle, true);
+      if (!ok) return false;
+      await state.boundDirHandle.removeEntry(filename);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   const state = {
     health: null,
@@ -115,20 +194,20 @@
     const bar = $('boundDirBar');
     if (!state.boundDirHandle) {
       bar.classList.add('hidden');
-      $('btnBindDir').textContent = '📂 绑定固定目录';
+      $('btnBindDir').textContent = '📂 绑定上传/下载目录';
       return;
     }
     bar.classList.remove('hidden');
     $('boundDirName').textContent = state.boundDirHandle.name || '已选目录';
     if (state.boundDirGranted) {
       $('boundDirBadge').className = 'badge badge-synced';
-      $('boundDirBadge').textContent = '📂 固定目录已就绪';
-      $('boundDirHint').textContent = '下载自动直写此目录 · 上传直接从此目录读取';
+      $('boundDirBadge').textContent = '📂 上传/下载共用目录已就绪';
+      $('boundDirHint').textContent = '下载直写并自动清理同游戏旧云端包 · 上传自动区分 Eden 导出包';
       $('btnScanBoundDir').textContent = '🔍 扫描目录 ZIP';
     } else {
       $('boundDirBadge').className = 'badge badge-conflict';
-      $('boundDirBadge').textContent = '🔒 已记住目录（需点一下恢复授权）';
-      $('boundDirHint').textContent = '点右侧「恢复授权并扫描」即可直接读写，无需再翻根目录';
+      $('boundDirBadge').textContent = '🔒 已记住目录（点一下恢复授权）';
+      $('boundDirHint').textContent = '点右侧按钮恢复读写权限，上传与下载均自动使用此目录';
       $('btnScanBoundDir').textContent = '🔓 恢复授权并扫描';
     }
     $('btnBindDir').textContent = `📂 ${state.boundDirHandle.name || '已绑定目录'}`;
@@ -531,25 +610,31 @@
     const tokParam = tok ? `&token=${encodeURIComponent(tok)}` : '';
     const url = `/api/games/${g.platform}/${g.title_id}/download?format=${format}${tokParam}`;
 
-    // If a local sync directory is bound via File System Access API, write straight into it (0 folder prompts!).
+    // If a local sync directory is bound via File System Access API, write straight into it
+    // using top-pinned cloud naming and clean up older cloud downloads for the same game!
     if (state.boundDirHandle) {
       const ok = await ensureDirPermission(state.boundDirHandle, true);
       renderBoundDirBar();
       if (ok) {
         try {
-          toast(`正在直接写入绑定目录 ${state.boundDirHandle.name}...`, 'ok');
+          toast(`正在写入 ${state.boundDirHandle.name}...`, 'ok');
           const headers = new Headers();
           if (tok) headers.set('Authorization', `Bearer ${tok}`);
           const resp = await fetch(url, { headers });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
-          const safeName = `${effectiveName(g).replace(/[\\/:*?"<>|]+/g, '_')}_${g.title_id}_rev${g.revision}${format === 'flat' ? '_flat' : ''}.zip`;
+          const safeName = buildCloudDownloadFilename(g, format);
           const fh = await state.boundDirHandle.getFileHandle(safeName, { create: true });
           const writable = await fh.createWritable();
           await writable.write(blob);
           await writable.close();
-          toast(`已直接保存至 ${state.boundDirHandle.name}/${safeName}`, 'ok');
+          const cleaned = await cleanupOldCloudDownloadsInBoundDir(g.title_id, safeName);
+          const cleanNote = cleaned > 0 ? `（已自动清理 ${cleaned} 份旧云端包）` : '';
+          toast(`已保存：${safeName}${cleanNote}`, 'ok');
           renderGames();
+          if (!$('boundDirList').classList.contains('hidden')) {
+            scanAndRenderBoundDir();
+          }
           return;
         } catch (err) {
           toast(`直写绑定目录失败（${err.message}），已自动回退为浏览器常规下载`, 'warn');
@@ -613,8 +698,8 @@
   }
 
   // --- Upload Handlers ---
-  async function handleAutoUploadFile(file) {
-    if (!file) return;
+  async function handleAutoUploadFile(file, opts = {}) {
+    if (!file) return false;
     const fd = new FormData();
     fd.append('file', file);
     fd.append('source_device', 'android');
@@ -627,30 +712,38 @@
         toast(`检测到双端存档冲突：${effectiveName(data.game)}，请进行比对裁决`, 'warn');
         await loadGames();
         openConflictModal(data.game);
-        return;
+        return false;
       }
       if (!resp.ok) {
         toast((data && data.error) || '上传失败', 'err');
-        return;
+        return false;
       }
       if (data.game && data.game.content_hash) {
         saveDownloadedBase(data.game.platform, data.game.title_id, data.game.revision, data.game.content_hash);
       }
+      let cleanSuffix = '';
+      if (opts.fromBoundDir && !isCloudDownloadFilename(file.name) && isAutoCleanExportsEnabled()) {
+        if (await removeBoundDirFile(file.name)) {
+          cleanSuffix = '（已自动清理本地导出包）';
+        }
+      }
       if (data.outcome === 'noop') {
-        toast(`${effectiveName(data.game)} 与云端内容完全一致，无需更新`, 'ok');
+        toast(`${effectiveName(data.game)} 与云端内容完全一致，无需更新${cleanSuffix}`, 'ok');
       } else if (data.outcome === 'created') {
-        toast(`已自动识别 ${effectiveName(data.game)} (${data.game.title_id}) 并入库 rev${data.game.revision}`, 'ok');
+        toast(`已自动识别 ${effectiveName(data.game)} (${data.game.title_id}) 并入库 rev${data.game.revision}${cleanSuffix}`, 'ok');
       } else {
-        toast(`已更新 ${effectiveName(data.game)} 至 rev${data.game.revision}`, 'ok');
+        toast(`已更新 ${effectiveName(data.game)} 至 rev${data.game.revision}${cleanSuffix}`, 'ok');
       }
       await loadGames();
       await loadHealth();
+      return true;
     } catch (err) {
       toast('上传失败：' + err.message, 'err');
+      return false;
     }
   }
 
-  async function executeCardUpload(g, file, baseHash, force) {
+  async function executeCardUpload(g, file, baseHash, force, fromBoundDir = false) {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('source_device', 'android');
@@ -676,23 +769,32 @@
       if (data.game && data.game.content_hash) {
         saveDownloadedBase(data.game.platform, data.game.title_id, data.game.revision, data.game.content_hash);
       }
+      let cleanSuffix = '';
+      if (fromBoundDir && !isCloudDownloadFilename(file.name) && isAutoCleanExportsEnabled()) {
+        if (await removeBoundDirFile(file.name)) {
+          cleanSuffix = '（已自动清理本地导出包）';
+        }
+      }
       if (data.outcome === 'noop') {
-        toast('内容与云端一致，无需重复保存', 'ok');
+        toast(`内容与云端一致，无需重复保存${cleanSuffix}`, 'ok');
       } else {
-        toast(`上传成功：${effectiveName(data.game)} 已更新至 rev${data.game.revision}`, 'ok');
+        toast(`上传成功：${effectiveName(data.game)} 已更新至 rev${data.game.revision}${cleanSuffix}`, 'ok');
       }
       await loadGames();
       await loadHealth();
+      if (fromBoundDir && !$('boundDirList').classList.contains('hidden')) {
+        scanAndRenderBoundDir();
+      }
     } catch (err) {
       toast('上传失败：' + err.message, 'err');
     }
   }
 
-  async function handleCardFileChosen(g, file) {
+  async function handleCardFileChosen(g, file, fromBoundDir = false) {
     if (!file || !g) return;
     const base = getDownloadedBase(g.platform, g.title_id);
     if (g.revision > 0 && (!base || !base.content_hash)) {
-      state.pendingConfirmUpload = { g, file };
+      state.pendingConfirmUpload = { g, file, fromBoundDir };
       const dev = deviceBadge(g.source_device);
       $('uploadConfirmBody').innerHTML = `
         <p>本设备浏览器尚未记录 <strong>${escapeHtml(effectiveName(g))}</strong> 的上次下载基线版本。</p>
@@ -705,7 +807,7 @@
       openModal('uploadConfirmModal');
       return;
     }
-    await executeCardUpload(g, file, base ? base.content_hash : '', false);
+    await executeCardUpload(g, file, base ? base.content_hash : '', false, fromBoundDir);
   }
 
   $('cardUploadInput').addEventListener('change', async (e) => {
@@ -744,39 +846,132 @@
     }
     listEl.classList.remove('hidden');
     if (files.length === 0) {
-      listEl.innerHTML = '<div class="muted small">该目录内暂无 .zip 存档文件（在 Eden 导出存档到此文件夹后再点扫描即可）。</div>';
+      listEl.innerHTML = '<div class="muted small">该目录内暂无 .zip 存档文件（在 Eden 导出存档或点击「下载最新」后这里会自动列出）。</div>';
       return;
     }
-    listEl.innerHTML = `
-      <div class="row-between" style="margin-bottom:4px;">
-        <span class="small muted">共发现 ${files.length} 个 ZIP（按最新修改时间排序）</span>
-        <button id="btnUploadAllBound" class="btn btn-primary btn-sm">一键全部导入 (${files.length})</button>
-      </div>
-      ${files.map((item, idx) => `
-        <div class="bound-zip-row">
-          <div>
-            <div class="bound-zip-name">${escapeHtml(item.name)}</div>
-            <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatExact(new Date(item.lastModified).toISOString()))}</div>
-          </div>
-          <button class="btn btn-secondary btn-sm" data-bound-upload-idx="${idx}">导入上传</button>
+
+    const edenExports = files.filter((x) => !isCloudDownloadFilename(x.name));
+    const cloudDownloads = files.filter((x) => isCloudDownloadFilename(x.name));
+    const autoClean = isAutoCleanExportsEnabled();
+
+    let html = `
+      <div class="bound-group-title">
+        <span>📱 手机 Eden 导出包（待上传：${edenExports.length}）</span>
+        <div class="row-gap">
+          <label class="inline-check" title="勾选后，从此处成功上传的 Eden 导出包会被自动删除以保持文件夹整洁">
+            <input id="chkAutoCleanExport" type="checkbox" ${autoClean ? 'checked' : ''} />
+            <span>传完自动清理导出包</span>
+          </label>
+          ${edenExports.length > 0 ? `<button id="btnUploadAllBound" class="btn btn-primary btn-sm">一键导入全部 (${edenExports.length})</button>` : ''}
         </div>
-      `).join('')}
+      </div>
     `;
+
+    if (edenExports.length === 0) {
+      html += '<div class="muted small">当前没有新的 Eden 导出包（文件夹非常干净 👍）。</div>';
+    } else {
+      html += edenExports.map((item, idx) => `
+        <div class="bound-zip-row" data-export-row="${idx}">
+          <div>
+            <div class="bound-zip-name">📱 ${escapeHtml(item.name)}</div>
+            <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatRelative(new Date(item.lastModified).toISOString()))} (${escapeHtml(formatExact(new Date(item.lastModified).toISOString()))})</div>
+          </div>
+          <div class="row-gap">
+            <button class="btn btn-primary btn-sm" data-bound-upload-idx="${idx}">上传</button>
+            <button class="btn btn-secondary btn-sm" data-bound-delete-name="${escapeHtml(item.name)}" title="删除手机本地该导出包（不影响云端）">🗑️</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    if (cloudDownloads.length > 0) {
+      html += `
+        <details class="bound-cloud-details">
+          <summary>☁️ 已从云端下载的最新包（${cloudDownloads.length} 个 · 供手机 Eden 导入用，无需重复上传）</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${cloudDownloads.map((item, idx) => `
+              <div class="bound-zip-row is-cloud">
+                <div>
+                  <div class="bound-zip-name">☁️ ${escapeHtml(item.name)}</div>
+                  <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatExact(new Date(item.lastModified).toISOString()))}</div>
+                </div>
+                <div class="row-gap">
+                  <button class="btn btn-secondary btn-sm" data-bound-cloud-upload-idx="${idx}" title="如确需重传可点此">重传</button>
+                  <button class="btn btn-secondary btn-sm" data-bound-delete-name="${escapeHtml(item.name)}" title="清理本地此下载包">🗑️</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </details>
+      `;
+    }
+
+    listEl.innerHTML = html;
+
+    const chkAuto = $('chkAutoCleanExport');
+    if (chkAuto) {
+      chkAuto.addEventListener('change', (e) => {
+        setAutoCleanExportsEnabled(e.target.checked);
+        toast(e.target.checked ? '已开启：上传成功后自动清理本地 Eden 导出包' : '已关闭自动清理（可随时手动点 🗑️ 清理）', 'ok');
+      });
+    }
+
     const allBtn = $('btnUploadAllBound');
     if (allBtn) {
-      allBtn.addEventListener('click', () => handleAutoUploadFiles(files.map((x) => x.file)));
+      allBtn.addEventListener('click', async () => {
+        allBtn.disabled = true;
+        for (const item of edenExports) {
+          await handleAutoUploadFile(item.file, { fromBoundDir: true });
+        }
+        await scanAndRenderBoundDir();
+      });
     }
+
     listEl.querySelectorAll('[data-bound-upload-idx]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const item = files[Number(b.dataset.boundUploadIdx)];
-        if (item) handleAutoUploadFile(item.file);
+      b.addEventListener('click', async () => {
+        const idx = Number(b.dataset.boundUploadIdx);
+        const item = edenExports[idx];
+        if (!item) return;
+        b.disabled = true;
+        const ok = await handleAutoUploadFile(item.file, { fromBoundDir: true });
+        if (ok) {
+          if (isAutoCleanExportsEnabled()) {
+            await scanAndRenderBoundDir();
+          } else {
+            b.textContent = '✅ 已上传';
+            b.className = 'btn btn-secondary btn-sm';
+            b.disabled = false;
+          }
+        } else {
+          b.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-bound-cloud-upload-idx]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const item = cloudDownloads[Number(b.dataset.boundCloudUploadIdx)];
+        if (item) await handleAutoUploadFile(item.file, { fromBoundDir: true });
+      });
+    });
+
+    listEl.querySelectorAll('[data-bound-delete-name]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const fname = b.dataset.boundDeleteName;
+        if (!confirm(`确定删除本地目录里的「${fname}」吗？\n（仅删手机/本机该 ZIP，绝不影响 PC 云端存档。）`)) return;
+        if (await removeBoundDirFile(fname)) {
+          toast(`已清理本地文件：${fname}`, 'ok');
+          await scanAndRenderBoundDir();
+        } else {
+          toast('清理失败，请检查目录写权限', 'err');
+        }
       });
     });
   }
 
   async function openBoundPickModalForGame(g) {
     $('boundPickTitle').textContent = `上传覆盖 · ${effectiveName(g)}`;
-    $('boundPickSub').textContent = `直接从固定目录「${state.boundDirHandle.name}」选择 ZIP`;
+    $('boundPickSub').textContent = `从绑定目录「${state.boundDirHandle.name}」选择 Eden 导出包（已自动置顶并折叠云端下载包）`;
     $('boundPickBody').innerHTML = '<div class="muted small">正在读取绑定目录...</div>';
     openModal('boundPickModal');
 
@@ -789,25 +984,52 @@
       $('boundPickBody').innerHTML = '<div class="muted small">绑定目录中暂无 .zip 文件，请先在 Eden 导出或点下方从其他目录选择。</div>';
       return;
     }
+    const edenExports = files.filter((x) => !isCloudDownloadFilename(x.name));
+    const cloudDownloads = files.filter((x) => isCloudDownloadFilename(x.name));
     const nameTokens = [g.title_id, g.display_name, g.english_name, g.custom_alias].filter(Boolean).map((s) => s.toLowerCase());
-    $('boundPickBody').innerHTML = files.map((item, idx) => {
+
+    const renderRows = (arr, prefixAttr, isCloud) => arr.map((item, idx) => {
       const lower = item.name.toLowerCase();
-      const matched = nameTokens.some((tok) => tok.length >= 2 && lower.includes(tok));
+      const matched = !isCloud && nameTokens.some((tok) => tok.length >= 2 && lower.includes(tok));
       return `
-        <div class="bound-zip-row ${matched ? 'match' : ''}">
+        <div class="bound-zip-row ${matched ? 'match' : ''} ${isCloud ? 'is-cloud' : ''}">
           <div>
-            <div class="bound-zip-name">${matched ? '⭐ ' : ''}${escapeHtml(item.name)}</div>
-            <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatExact(new Date(item.lastModified).toISOString()))}</div>
+            <div class="bound-zip-name">${matched ? '⭐ ' : (isCloud ? '☁️ ' : '📱 ')}${escapeHtml(item.name)}</div>
+            <div class="bound-zip-meta mono">${formatBytes(item.size)} · ${escapeHtml(formatRelative(new Date(item.lastModified).toISOString()))}</div>
           </div>
-          <button class="btn btn-primary btn-sm" data-pick-bound-idx="${idx}">选此包上传</button>
+          <button class="btn ${isCloud ? 'btn-secondary' : 'btn-primary'} btn-sm" ${prefixAttr}="${idx}">选此包上传</button>
         </div>
       `;
     }).join('');
-    $('boundPickBody').querySelectorAll('[data-pick-bound-idx]').forEach((b) => {
+
+    let html = edenExports.length > 0
+      ? renderRows(edenExports, 'data-pick-export-idx', false)
+      : '<div class="muted small">目录里暂未发现新的 Eden 导出包（请先在手机 Eden 里导出存档）。</div>';
+
+    if (cloudDownloads.length > 0) {
+      html += `
+        <details class="bound-cloud-details">
+          <summary>☁️ 云端下载包（${cloudDownloads.length} 个 · 一般无需重传）</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${renderRows(cloudDownloads, 'data-pick-cloud-idx', true)}
+          </div>
+        </details>
+      `;
+    }
+    $('boundPickBody').innerHTML = html;
+
+    $('boundPickBody').querySelectorAll('[data-pick-export-idx]').forEach((b) => {
       b.addEventListener('click', async () => {
-        const item = files[Number(b.dataset.pickBoundIdx)];
+        const item = edenExports[Number(b.dataset.pickExportIdx)];
         closeAllModals();
-        if (item) await handleCardFileChosen(g, item.file);
+        if (item) await handleCardFileChosen(g, item.file, true);
+      });
+    });
+    $('boundPickBody').querySelectorAll('[data-pick-cloud-idx]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const item = cloudDownloads[Number(b.dataset.pickCloudIdx)];
+        closeAllModals();
+        if (item) await handleCardFileChosen(g, item.file, true);
       });
     });
   }
@@ -835,13 +1057,13 @@
   $('btnConfirmAsConflict').addEventListener('click', async () => {
     const p = state.pendingConfirmUpload;
     closeAllModals();
-    if (p) await executeCardUpload(p.g, p.file, '', false);
+    if (p) await executeCardUpload(p.g, p.file, '', false, p.fromBoundDir);
   });
 
   $('btnConfirmForce').addEventListener('click', async () => {
     const p = state.pendingConfirmUpload;
     closeAllModals();
-    if (p) await executeCardUpload(p.g, p.file, '', true);
+    if (p) await executeCardUpload(p.g, p.file, '', true, p.fromBoundDir);
   });
 
   // Drop zone bindings
