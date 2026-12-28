@@ -3,6 +3,10 @@
 *.7z
 *.rar
 
+# Android release signing keystores (NEVER commit private keys)
+*.jks
+*.keystore
+
 # Runtime data, vault storage, and logs
 /data/
 /vault/

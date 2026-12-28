@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: Copyright 2026 SaveHub LAN Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package org.yuzu.yuzu_emu.savehub
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+
+data class RemoteGame(
+    val platform: String,
+    val titleId: String,
+    val displayName: String,
+    val revision: Int,
+    val contentHash: String,
+    val sourceDevice: String,
+    val status: String,
+    val ignored: Boolean,
+    val archived: Boolean
+)
+
+data class HealthSummary(
+    val version: String,
+    val gameCount: Int,
+    val conflictCount: Int,
+    val deckOnline: Boolean
+)
+
+data class DownloadInfo(
+    val contentHash: String,
+    val revision: Int
+)
+
+data class UploadOutcome(
+    val outcome: String,
+    val revision: Int,
+    val contentHash: String,
+    val displayName: String
+)
+
+/**
+ * Direct-LAN HTTP client for SaveHub LAN PC server.
+ * Explicitly sets Proxy.NO_PROXY so phone VPN proxies do not hijack 192.168.x.x LAN traffic.
+ */
+object SaveHubClient {
+    private val fastClient: OkHttpClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val transferClient: OkHttpClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    private fun Request.Builder.withAuth(token: String): Request.Builder {
+        if (token.isNotBlank()) {
+            header("Authorization", "Bearer $token")
+        }
+        return this
+    }
+
+    fun healthCheck(baseUrl: String, token: String): HealthSummary {
+        val url = "${baseUrl.trimEnd('/')}/api/health"
+        val req = Request.Builder().url(url).get().withAuth(token).build()
+        fastClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}")
+            }
+            val obj = JSONObject(resp.body?.string().orEmpty())
+            val deck = obj.optJSONObject("deck_agent")
+            return HealthSummary(
+                version = obj.optString("version", ""),
+                gameCount = obj.optInt("game_count", 0),
+                conflictCount = obj.optInt("conflict_count", 0),
+                deckOnline = deck?.optBoolean("online", false) ?: false
+            )
+        }
+    }
+
+    fun listGames(baseUrl: String, token: String): Map<String, RemoteGame> {
+        val url = "${baseUrl.trimEnd('/')}/api/games?include_ignored=true&include_archived=true"
+        val req = Request.Builder().url(url).get().withAuth(token).build()
+        fastClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("GET /api/games HTTP ${resp.code}")
+            }
+            val root = JSONObject(resp.body?.string().orEmpty())
+            val arr = root.optJSONArray("games") ?: return emptyMap()
+            val out = HashMap<String, RemoteGame>(arr.length())
+            for (i in 0 until arr.length()) {
+                val g = arr.getJSONObject(i)
+                val platform = g.optString("platform", "eden")
+                if (platform != "eden") continue
+                val tid = g.optString("title_id", "").uppercase()
+                if (tid.length != 16) continue
+                val alias = g.optString("custom_alias", "")
+                val display = alias.ifBlank { g.optString("display_name", tid) }
+                out[tid] = RemoteGame(
+                    platform = platform,
+                    titleId = tid,
+                    displayName = display,
+                    revision = g.optInt("revision", 0),
+                    contentHash = g.optString("content_hash", ""),
+                    sourceDevice = g.optString("source_device", ""),
+                    status = g.optString("status", "synced"),
+                    ignored = g.optBoolean("ignored", false),
+                    archived = g.optBoolean("archived", false)
+                )
+            }
+            return out
+        }
+    }
+
+    fun downloadFlat(baseUrl: String, token: String, titleId: String, dstZip: File): DownloadInfo {
+        val url = "${baseUrl.trimEnd('/')}/api/games/eden/${titleId.uppercase()}/download?format=flat"
+        val req = Request.Builder().url(url).get().withAuth(token).build()
+        transferClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("Download $titleId HTTP ${resp.code}")
+            }
+            val body = resp.body ?: throw IOException("Empty download body")
+            dstZip.parentFile?.mkdirs()
+            val tmp = File(dstZip.parentFile, "${dstZip.name}.dl.${System.nanoTime()}")
+            try {
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+                if (dstZip.exists()) dstZip.delete()
+                if (!tmp.renameTo(dstZip)) {
+                    tmp.copyTo(dstZip, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            }
+            return DownloadInfo(
+                contentHash = resp.header("X-Content-Hash").orEmpty(),
+                revision = resp.header("X-Revision")?.toIntOrNull() ?: 0
+            )
+        }
+    }
+
+    fun uploadGame(
+        baseUrl: String,
+        token: String,
+        titleId: String,
+        zipFile: File,
+        sourceDevice: String,
+        baseHash: String
+    ): UploadOutcome {
+        val url = "${baseUrl.trimEnd('/')}/api/games/eden/${titleId.uppercase()}/upload"
+        val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("source_device", sourceDevice)
+        if (baseHash.isNotBlank()) {
+            mb.addFormDataPart("base_hash", baseHash)
+        }
+        mb.addFormDataPart(
+            "file",
+            "${titleId.uppercase()}.zip",
+            zipFile.asRequestBody("application/zip".toMediaType())
+        )
+        val req = Request.Builder()
+            .url(url)
+            .post(mb.build())
+            .withAuth(token)
+            .build()
+
+        transferClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.code != 200 && resp.code != 201 && resp.code != 409) {
+                throw IOException("Upload $titleId HTTP ${resp.code}: ${raw.take(160)}")
+            }
+            val obj = JSONObject(raw)
+            val game = obj.optJSONObject("game")
+            val outcome = if (resp.code == 409) "conflict" else obj.optString("outcome", "fast_forward")
+            return UploadOutcome(
+                outcome = outcome,
+                revision = game?.optInt("revision", 0) ?: 0,
+                contentHash = game?.optString("content_hash", "") ?: "",
+                displayName = game?.optString("custom_alias", "").orEmpty()
+                    .ifBlank { game?.optString("display_name", titleId) ?: titleId }
+            )
+        }
+    }
+}

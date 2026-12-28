@@ -1,0 +1,193 @@
+name: Build Eden Android (SaveHub Edition)
+
+on:
+  workflow_dispatch:
+    inputs:
+      eden_ref:
+        description: "上游 Eden 分支或 Tag（默认 master 最新版，也可填具体 Release Tag）"
+        required: true
+        default: "master"
+        type: string
+      target:
+        description: "构建风味 (standard=Android 13+, legacy=Android 10+, optimized=性能伪装版)"
+        required: true
+        default: "standard"
+        type: choice
+        options:
+          - standard
+          - legacy
+          - optimized
+      coexist_package:
+        description: "使用独立包名 Eden SaveHub 与官方版共存（推荐，避免覆盖官方 Eden 数据）"
+        required: true
+        default: true
+        type: boolean
+      default_server_url:
+        description: "内置默认 PC SaveHub 局域网地址（安装后仍可在 App 设置里修改）"
+        required: true
+        default: "http://192.168.0.101:8765"
+        type: string
+      publish_release:
+        description: "编译完成后同步发布到 GitHub Releases（方便手机浏览器一键下载 APK）"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Free runner disk space for Android NDK C++ build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/* /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h
+
+      - name: Checkout SaveHubLAN overlay
+        uses: actions/checkout@v4
+        with:
+          path: savehub-overlay
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build ccache glslang-tools nasm pkg-config python3 perl zip unzip
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Clone upstream Eden repository
+        run: |
+          REF="${{ inputs.eden_ref }}"
+          echo "Cloning upstream Eden ref=${REF}..."
+          if ! git clone --depth 1 --branch "${REF}" --recursive --shallow-submodules \
+            https://git.eden-emu.dev/eden-emu/eden.git eden; then
+            echo "Primary clone failed or ref is commit SHA; trying Codeberg mirror / full ref..."
+            rm -rf eden
+            git clone --depth 1 --branch "${REF}" --recursive --shallow-submodules \
+              https://codeberg.org/eden-emu/eden.git eden
+          fi
+          SHORT_SHA=$(git -C eden rev-parse --short HEAD)
+          echo "EDEN_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+          echo "Checked out Eden commit ${SHORT_SHA}"
+
+      - name: Apply SaveHub LAN Kotlin overlay
+        run: |
+          ARGS="--eden-dir eden --default-server-url ${{ inputs.default_server_url }}"
+          if [ "${{ inputs.coexist_package }}" = "true" ]; then
+            ARGS="${ARGS} --coexist"
+          fi
+          python3 savehub-overlay/eden-android/apply_savehub.py ${ARGS}
+
+      - name: Install exact Android SDK, NDK, and CMake required by upstream Eden
+        run: |
+          GRADLE_FILE="eden/src/android/app/build.gradle.kts"
+          NDK_VER=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' "${GRADLE_FILE}" | head -n1)
+          CMAKE_VER=$(grep -oP 'version\s*=\s*"\K3\.[0-9]+\.[0-9]+' "${GRADLE_FILE}" | head -n1)
+          SDK_VER=$(grep -oP 'compileSdkVersion\s*=\s*"android-\K[0-9]+' "${GRADLE_FILE}" | head -n1)
+          : "${SDK_VER:=36}"
+          : "${CMAKE_VER:=3.31.6}"
+          echo "Detected Eden requirements: compileSdk=${SDK_VER}, ndk=${NDK_VER}, cmake=${CMAKE_VER}"
+
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMGR}" --licenses > /dev/null || true
+          "${SDKMGR}" --channel=3 \
+            "platforms;android-${SDK_VER}" \
+            "build-tools;${SDK_VER}.0.0" \
+            "cmake;${CMAKE_VER}" \
+            "ndk;${NDK_VER}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VER}" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: eden-android-ccache-${{ inputs.target }}-${{ env.EDEN_SHA }}
+          restore-keys: |
+            eden-android-ccache-${{ inputs.target }}-
+            eden-android-ccache-
+
+      - name: Setup Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: eden-android-gradle-${{ hashFiles('eden/src/android/**/*.gradle*') }}
+          restore-keys: |
+            eden-android-gradle-
+
+      - name: Build signed Eden SaveHub APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.EDEN_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.EDEN_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.EDEN_KEY_ALIAS }}
+          CCACHE: "true"
+        run: |
+          set -euo pipefail
+          case "${{ inputs.target }}" in
+            standard)  FLAVOR="Mainline" ;;
+            legacy)    FLAVOR="Legacy" ;;
+            optimized) FLAVOR="GenshinSpoof" ;;
+          esac
+
+          if [ -n "${ANDROID_KEYSTORE_B64}" ]; then
+            export ANDROID_KEYSTORE_FILE="${GITHUB_WORKSPACE}/release.jks"
+            echo "${ANDROID_KEYSTORE_B64}" | base64 --decode > "${ANDROID_KEYSTORE_FILE}"
+            echo "Using persistent release signing keystore from repository secrets."
+          else
+            echo "WARNING: EDEN_KEYSTORE_B64 secret not set; falling back to default debug keystore."
+          fi
+
+          cd eden/src/android
+          chmod +x ./gradlew
+          NUM_JOBS=$(nproc)
+          ./gradlew "assemble${FLAVOR}Release" \
+            -Dorg.gradle.caching=true \
+            -Dorg.gradle.parallel=true \
+            -Dorg.gradle.workers.max="${NUM_JOBS}" \
+            -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=ON" \
+            --stacktrace
+
+          if [ -n "${ANDROID_KEYSTORE_FILE:-}" ] && [ -f "${ANDROID_KEYSTORE_FILE}" ]; then
+            rm -f "${ANDROID_KEYSTORE_FILE}"
+          fi
+
+          mkdir -p "${GITHUB_WORKSPACE}/out"
+          APK_SRC=$(find app/build/outputs/apk -name "*.apk" | head -n1)
+          if [ -z "${APK_SRC}" ]; then
+            echo "ERROR: No APK found under app/build/outputs/apk!"
+            exit 1
+          fi
+          OUT_NAME="Eden-SaveHub-${{ inputs.target }}-${EDEN_SHA}.apk"
+          cp "${APK_SRC}" "${GITHUB_WORKSPACE}/out/${OUT_NAME}"
+          ls -lh "${GITHUB_WORKSPACE}/out/${OUT_NAME}"
+          echo "APK_PATH=${GITHUB_WORKSPACE}/out/${OUT_NAME}" >> "$GITHUB_ENV"
+          echo "APK_NAME=${OUT_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: ${{ env.APK_PATH }}
+          retention-days: 30
+
+      - name: Publish APK to GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="eden-savehub-${EDEN_SHA}-$(date +%Y%m%d%H%M)"
+          gh release create "${TAG}" "${APK_PATH}" \
+            --title "Eden SaveHub Edition (${{ inputs.target }} · ${EDEN_SHA})" \
+            --notes "基于上游 Eden \`${{ inputs.eden_ref }}\` (\`${EDEN_SHA}\`) 自动注入 SaveHub LAN 无感云存档同步模块构建。\n\n- 默认 PC 服务端地址：\`${{ inputs.default_server_url }}\`（安装后可在 Eden 设置 → SaveHub LAN 云存档 随时修改）\n- 共存包名：\`${{ inputs.coexist_package }}\`"
