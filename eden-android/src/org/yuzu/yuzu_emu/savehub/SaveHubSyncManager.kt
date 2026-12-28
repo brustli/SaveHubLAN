@@ -241,7 +241,8 @@ object SaveHubSyncManager {
                     skipped++
                     continue
                 }
-                val targetDir = resolveSaveDirForTitleId(tid) ?: run {
+                val targetDir = resolveSaveDirForTitleId(tid)
+                if (targetDir == null) {
                     skipped++
                     continue
                 }

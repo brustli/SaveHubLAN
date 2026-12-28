@@ -116,6 +116,7 @@ jobs:
           restore-keys: |
             eden-android-ccache-${{ inputs.target }}-
             eden-android-ccache-
+          save-always: true
 
       - name: Restore CPM source cache
         uses: actions/cache@v4
@@ -124,6 +125,7 @@ jobs:
           key: eden-android-cpm-${{ hashFiles('eden/cpmfile.json') }}
           restore-keys: |
             eden-android-cpm-
+          save-always: true
 
       - name: Setup Gradle cache
         uses: actions/cache@v4
@@ -134,6 +136,7 @@ jobs:
           key: eden-android-gradle-${{ hashFiles('eden/src/android/**/*.gradle*') }}
           restore-keys: |
             eden-android-gradle-
+          save-always: true
 
       - name: Build signed Eden SaveHub APK
         env:
@@ -141,6 +144,8 @@ jobs:
           ANDROID_KEYSTORE_PASS: ${{ secrets.EDEN_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.EDEN_KEY_ALIAS }}
           CCACHE: "true"
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: "5G"
         run: |
           set -euo pipefail
           case "${{ inputs.target }}" in
@@ -166,6 +171,7 @@ jobs:
             -Dorg.gradle.workers.max="${NUM_JOBS}" \
             -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=ON -DCCACHE_PATH=ccache" \
             --stacktrace
+          ccache -s || true
 
           if [ -n "${ANDROID_KEYSTORE_FILE:-}" ] && [ -f "${ANDROID_KEYSTORE_FILE}" ]; then
             rm -f "${ANDROID_KEYSTORE_FILE}"
@@ -196,6 +202,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="eden-savehub-${EDEN_SHA}-$(date +%Y%m%d%H%M)"
+          cat <<EOF > release-notes.md
+          基于上游 Eden \`${{ inputs.eden_ref }}\` (\`${EDEN_SHA}\`) 自动注入 SaveHub LAN 无感云存档同步模块构建。
+
+          - 构建风味：\`${{ inputs.target }}\`
+          - 共存包名：\`${{ inputs.coexist_package }}\`
+          - 默认 PC 服务端地址：\`${{ inputs.default_server_url }}\`（安装后可在 **设置 → SaveHub LAN 云存档** 随时修改）
+          EOF
           gh release create "${TAG}" "${APK_PATH}" \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "Eden SaveHub Edition (${{ inputs.target }} · ${EDEN_SHA})" \
-            --notes "基于上游 Eden \`${{ inputs.eden_ref }}\` (\`${EDEN_SHA}\`) 自动注入 SaveHub LAN 无感云存档同步模块构建。\n\n- 默认 PC 服务端地址：\`${{ inputs.default_server_url }}\`（安装后可在 Eden 设置 → SaveHub LAN 云存档 随时修改）\n- 共存包名：\`${{ inputs.coexist_package }}\`"
+            --notes-file release-notes.md
