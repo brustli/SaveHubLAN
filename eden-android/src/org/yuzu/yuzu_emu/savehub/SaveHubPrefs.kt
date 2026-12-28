@@ -11,6 +11,7 @@ import org.yuzu.yuzu_emu.YuzuApplication
 object SaveHubPrefs {
     private const val PREFS_NAME = "savehub_lan_prefs"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_AUTO_SYNC_APP_START = "auto_sync_app_start"
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_AUTH_TOKEN = "auth_token"
     private const val KEY_DEVICE_NAME = "device_name"
@@ -31,6 +32,12 @@ object SaveHubPrefs {
         set(value) {
             prefs().edit().putBoolean(KEY_ENABLED, value).apply()
             refreshStatusSummary()
+        }
+
+    var autoSyncOnAppStart: Boolean
+        get() = prefs().getBoolean(KEY_AUTO_SYNC_APP_START, true)
+        set(value) {
+            prefs().edit().putBoolean(KEY_AUTO_SYNC_APP_START, value).apply()
         }
 
     var serverUrl: String

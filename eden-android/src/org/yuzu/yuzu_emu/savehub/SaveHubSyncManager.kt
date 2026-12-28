@@ -5,6 +5,7 @@ package org.yuzu.yuzu_emu.savehub
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,10 +14,13 @@ import kotlinx.coroutines.launch
 import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.YuzuApplication
 import org.yuzu.yuzu_emu.model.Game
+import org.yuzu.yuzu_emu.utils.DirectoryInitialization
 import org.yuzu.yuzu_emu.utils.Log
 import org.yuzu.yuzu_emu.utils.NativeConfig
 import java.io.File
 import java.math.BigInteger
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class FullSyncSummary(
     val pulled: Int,
@@ -34,7 +38,10 @@ object SaveHubSyncManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncLock = Any()
+    private val emulationActive = AtomicBoolean(false)
+    private val lastForegroundSyncMs = AtomicLong(0L)
 
+    private const val FOREGROUND_SYNC_COOLDOWN_MS = 15_000L
     private const val ZERO_ACCOUNT_DIR = "0000000000000000"
     private const val DEVICE_USER_ID = "00000000000000000000000000000000"
 
@@ -47,6 +54,7 @@ object SaveHubSyncManager {
      * NativeLibrary.run(). Fails open quickly (<2s timeout) when offline so gameplay never stalls.
      */
     fun syncBeforeLaunch(game: Game?) {
+        emulationActive.set(true)
         if (game == null || !SaveHubPrefs.enabled) return
         val baseUrl = SaveHubPrefs.serverUrl
         if (baseUrl.isBlank()) return
@@ -131,6 +139,7 @@ object SaveHubSyncManager {
      * Runs on application IO scope so UI return is instant while Eden remains foreground.
      */
     fun syncAfterExitAsync(game: Game?) {
+        emulationActive.set(false)
         if (game == null || !SaveHubPrefs.enabled) return
         val baseUrl = SaveHubPrefs.serverUrl
         if (baseUrl.isBlank()) return
@@ -172,6 +181,51 @@ object SaveHubSyncManager {
     }
 
     /**
+     * Silent background sync triggered when MainActivity enters foreground (app open / resume).
+     * Automatically pushes offline saves made away from home and pre-pulls newer saves from PC/Deck.
+     * Completely silent when offline or when everything is already up to date.
+     */
+    fun syncOnAppForegroundAsync() {
+        if (!SaveHubPrefs.enabled || !SaveHubPrefs.autoSyncOnAppStart) return
+        if (SaveHubPrefs.serverUrl.isBlank()) return
+        if (emulationActive.get()) return
+
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastForegroundSyncMs.get()
+        if (prev > 0L && now - prev < FOREGROUND_SYNC_COOLDOWN_MS) return
+        if (!lastForegroundSyncMs.compareAndSet(prev, now)) return
+
+        ioScope.launch {
+            try {
+                // Brief settle pause so post-exit upload runs first on return from game,
+                // and wait up to 5s for DirectoryInitialization on cold start.
+                Thread.sleep(900)
+                var waited = 0
+                while (!DirectoryInitialization.areDirectoriesReady && waited < 5000) {
+                    Thread.sleep(250)
+                    waited += 250
+                }
+            } catch (_: InterruptedException) {
+                return@launch
+            }
+            if (!DirectoryInitialization.areDirectoriesReady || emulationActive.get()) return@launch
+            try {
+                val summary = syncAllNow()
+                val parts = ArrayList<String>(3)
+                if (summary.pushed > 0) parts.add("上传 ${summary.pushed} 个")
+                if (summary.pulled > 0) parts.add("拉取 ${summary.pulled} 个")
+                if (summary.conflicts > 0) parts.add("冲突 ${summary.conflicts} 个（请前往网页裁决）")
+                if (parts.isNotEmpty()) {
+                    showToast("SaveHub 自动同步：${parts.joinToString(" · ")}")
+                }
+            } catch (e: Exception) {
+                // Offline or PC asleep: fail silently without disturbing app launch.
+                Log.info("[SaveHub] Foreground auto-sync skipped: ${e.message}")
+            }
+        }
+    }
+
+    /**
      * Full bidirectional sync for all local and remote Eden games (callable from Settings dialog).
      */
     fun syncAllNow(): FullSyncSummary {
@@ -201,6 +255,11 @@ object SaveHubSyncManager {
                 if (localHash == lastSynced && rg != null) continue
                 if (rg != null && localHash == rg.contentHash) {
                     SaveHubPrefs.setLastSyncedHash(tid, localHash)
+                    SaveHubPrefs.setConflictedHash(tid, "")
+                    continue
+                }
+                if (SaveHubPrefs.getConflictedHash(tid) == localHash) {
+                    skipped++
                     continue
                 }
 

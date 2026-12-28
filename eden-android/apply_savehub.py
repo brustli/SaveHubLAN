@@ -184,6 +184,33 @@ def patch_home_settings(eden_root: pathlib.Path) -> None:
     hsf.write_text(text, encoding="utf-8")
 
 
+def patch_main_activity(eden_root: pathlib.Path) -> None:
+    ma = (
+        eden_root
+        / "src"
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "java"
+        / "org"
+        / "yuzu"
+        / "yuzu_emu"
+        / "ui"
+        / "main"
+        / "MainActivity.kt"
+    )
+    text = ma.read_text(encoding="utf-8")
+    anchor = "        super.onResume()\n        applyFullscreenPreference()"
+    replacement = (
+        "        super.onResume()\n"
+        "        applyFullscreenPreference()\n"
+        "        org.yuzu.yuzu_emu.savehub.SaveHubSyncManager.syncOnAppForegroundAsync()"
+    )
+    text = replace_once(text, anchor, replacement, "MainActivity onResume foreground auto-sync")
+    ma.write_text(text, encoding="utf-8")
+
+
 def patch_coexist_package(eden_root: pathlib.Path) -> None:
     gradle = eden_root / "src" / "android" / "app" / "build.gradle.kts"
     text = gradle.read_text(encoding="utf-8")
@@ -244,6 +271,7 @@ def main() -> int:
     patch_strings(eden_root)
     patch_emulation_fragment(eden_root)
     patch_home_settings(eden_root)
+    patch_main_activity(eden_root)
     if args.coexist:
         patch_coexist_package(eden_root)
     print("SaveHub LAN overlay applied successfully!")
