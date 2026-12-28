@@ -3,7 +3,6 @@
 
 package org.yuzu.yuzu_emu.savehub
 
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -15,7 +14,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
@@ -189,11 +188,11 @@ object SaveHubCryptoAndZip {
         try {
             var count = 0
             val buf = ByteArray(64 * 1024)
-            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-                while (true) {
-                    val ze = zis.nextEntry ?: break
+            ZipFile(zipFile).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val ze = entries.nextElement()
                     if (ze.isDirectory || shouldIgnorePath(ze.name)) {
-                        zis.closeEntry()
                         continue
                     }
                     val norm = normalizeRelPath(ze.name)
@@ -202,18 +201,19 @@ object SaveHubCryptoAndZip {
                         throw IOException("Zip Slip blocked: ${ze.name}")
                     }
                     outFile.parentFile?.mkdirs()
-                    BufferedOutputStream(FileOutputStream(outFile)).use { fos ->
-                        while (true) {
-                            val n = zis.read(buf)
-                            if (n <= 0) break
-                            fos.write(buf, 0, n)
+                    zf.getInputStream(ze).use { zis ->
+                        BufferedOutputStream(FileOutputStream(outFile)).use { fos ->
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                            }
                         }
                     }
                     if (ze.time > 0) {
                         outFile.setLastModified(ze.time)
                     }
                     count++
-                    zis.closeEntry()
                 }
             }
 

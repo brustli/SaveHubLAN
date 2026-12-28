@@ -502,28 +502,27 @@ func PackDirToCanonicalZip(srcDir, dstZipPath string, maxTotalBytes int64) (*San
 }
 
 // StreamDownloadZip writes a canonical Vault ZIP to w in the requested download format:
-//   - model.FormatFlat: streams canonicalZipPath directly (for Steam Deck Agent / raw restore)
-//   - model.FormatEdenAndroid: wraps every entry under "<TITLE_ID>/" using Deflate (BestSpeed)
-//     so Android's strict java.util.zip.ZipInputStream accepts the stream (Java ZipInputStream
-//     rejects Go's streaming zip.Store entries because Go sets bit 3 EXT data descriptor).
+//   - model.FormatFlat: entries stay flat at ZIP root (for Steam Deck Agent & Eden SaveHub native client)
+//   - model.FormatEdenAndroid: wraps every entry under "<TITLE_ID>/" (for manual Eden Android import)
+//
+// Both formats stream with Deflate (BestSpeed) rather than Go's streaming zip.Store because Go sets
+// bit 3 (data descriptor) with compressedSize=0 in the local header, which breaks Java/Android
+// ZipInputStream (causing either ZipException or 0-byte reads).
 func StreamDownloadZip(canonicalZipPath, format, titleID string, w io.Writer) error {
-	if format == "" || format == model.FormatFlat {
-		f, err := os.Open(canonicalZipPath)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = io.Copy(w, f)
-		return err
+	if format == "" {
+		format = model.FormatFlat
 	}
-
-	if format != model.FormatEdenAndroid {
+	if format != model.FormatFlat && format != model.FormatEdenAndroid {
 		return fmt.Errorf("unsupported download format: %q", format)
 	}
 
-	normTID, err := adapter.NormalizeTitleID(titleID)
-	if err != nil {
-		return err
+	prefix := ""
+	if format == model.FormatEdenAndroid {
+		normTID, err := adapter.NormalizeTitleID(titleID)
+		if err != nil {
+			return err
+		}
+		prefix = normTID + "/"
 	}
 
 	zr, err := zip.OpenReader(canonicalZipPath)
@@ -546,7 +545,7 @@ func StreamDownloadZip(canonicalZipPath, format, titleID string, w io.Writer) er
 			return err
 		}
 		hdr := &zip.FileHeader{
-			Name:     normTID + "/" + norm,
+			Name:     prefix + norm,
 			Method:   zip.Deflate,
 			Modified: zf.Modified,
 		}

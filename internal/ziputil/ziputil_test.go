@@ -89,6 +89,21 @@ func TestSanitizeAndroidEdenTitleIDWrapperAndRoundTrip(t *testing.T) {
 	if res2.DetectedTitleID != "01007300020FA000" || res2.ContentHash != res.ContentHash {
 		t.Fatalf("round-trip mismatch: got tid=%s hash=%s, want hash=%s", res2.DetectedTitleID, res2.ContentHash, res.ContentHash)
 	}
+
+	// FormatFlat stream must ALSO use Deflate (not bit-3 Store) so Android ZipInputStream reads full bytes.
+	var flatBuf bytes.Buffer
+	if err := StreamDownloadZip(canonicalZip, model.FormatFlat, "01007300020FA000", &flatBuf); err != nil {
+		t.Fatalf("StreamDownloadZip flat failed: %v", err)
+	}
+	flatReader, err := zip.NewReader(bytes.NewReader(flatBuf.Bytes()), int64(flatBuf.Len()))
+	if err != nil {
+		t.Fatalf("invalid flat zip output: %v", err)
+	}
+	for _, f := range flatReader.File {
+		if f.Method != zip.Deflate {
+			t.Fatalf("expected Deflate method for flat entry %q (Android ZipInputStream safety), got %d", f.Name, f.Method)
+		}
+	}
 }
 
 func TestSanitizeNANDPathWrapper(t *testing.T) {
