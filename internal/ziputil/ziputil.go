@@ -2,6 +2,7 @@ package ziputil
 
 import (
 	"archive/zip"
+	"compress/flate"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -502,8 +503,9 @@ func PackDirToCanonicalZip(srcDir, dstZipPath string, maxTotalBytes int64) (*San
 
 // StreamDownloadZip writes a canonical Vault ZIP to w in the requested download format:
 //   - model.FormatFlat: streams canonicalZipPath directly (for Steam Deck Agent / raw restore)
-//   - model.FormatEdenAndroid: wraps every entry under "<TITLE_ID>/" using zip.Store
-//     (matching verified Android Eden export/import structure)
+//   - model.FormatEdenAndroid: wraps every entry under "<TITLE_ID>/" using Deflate (BestSpeed)
+//     so Android's strict java.util.zip.ZipInputStream accepts the stream (Java ZipInputStream
+//     rejects Go's streaming zip.Store entries because Go sets bit 3 EXT data descriptor).
 func StreamDownloadZip(canonicalZipPath, format, titleID string, w io.Writer) error {
 	if format == "" || format == model.FormatFlat {
 		f, err := os.Open(canonicalZipPath)
@@ -531,6 +533,9 @@ func StreamDownloadZip(canonicalZipPath, format, titleID string, w io.Writer) er
 	defer zr.Close()
 
 	zw := zip.NewWriter(w)
+	zw.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+		return flate.NewWriter(out, flate.BestSpeed)
+	})
 	for _, zf := range zr.File {
 		if zf.FileInfo().IsDir() || hash.ShouldIgnorePath(zf.Name) {
 			continue
@@ -542,7 +547,7 @@ func StreamDownloadZip(canonicalZipPath, format, titleID string, w io.Writer) er
 		}
 		hdr := &zip.FileHeader{
 			Name:     normTID + "/" + norm,
-			Method:   zip.Store,
+			Method:   zip.Deflate,
 			Modified: zf.Modified,
 		}
 		ew, err := zw.CreateHeader(hdr)

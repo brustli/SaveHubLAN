@@ -55,13 +55,27 @@ func TestSanitizeAndroidEdenTitleIDWrapperAndRoundTrip(t *testing.T) {
 	}
 	zr.Close()
 
-	// Stream download as eden_android format and verify TitleID prefix is restored.
+	// Stream download as eden_android format and verify TitleID prefix is restored
+	// AND uses zip.Deflate (required for Android java.util.zip.ZipInputStream compatibility!).
 	var androidBuf bytes.Buffer
 	if err := StreamDownloadZip(canonicalZip, model.FormatEdenAndroid, "01007300020FA000", &androidBuf); err != nil {
 		t.Fatalf("StreamDownloadZip failed: %v", err)
 	}
+	rawAndroid := androidBuf.Bytes()
+	if len(rawAndroid) < 10 {
+		t.Fatalf("android zip too short")
+	}
+	// Verify Local File Header method == Deflate (8) so Android ZipInputStream never rejects EXT descriptor.
+	localFlags := uint16(rawAndroid[6]) | uint16(rawAndroid[7])<<8
+	localMethod := uint16(rawAndroid[8]) | uint16(rawAndroid[9])<<8
+	if localMethod == zip.Store && (localFlags&0x0008) != 0 {
+		t.Fatalf("Android ZipInputStream incompatible header: STORED with EXT descriptor (flags=0x%04x)", localFlags)
+	}
+	if localMethod != zip.Deflate {
+		t.Fatalf("expected zip.Deflate (8) for eden_android download, got %d", localMethod)
+	}
 	reDownloaded := filepath.Join(tmp, "redownloaded_android.zip")
-	if err := os.WriteFile(reDownloaded, androidBuf.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(reDownloaded, rawAndroid, 0o644); err != nil {
 		t.Fatal(err)
 	}
 

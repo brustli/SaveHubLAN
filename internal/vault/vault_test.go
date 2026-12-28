@@ -234,8 +234,8 @@ func TestVaultRealAstralChainAndroidZip(t *testing.T) {
 		if _, ok := wantNames[zf.Name]; !ok {
 			t.Errorf("unexpected Android ZIP entry: %q", zf.Name)
 		}
-		if zf.Method != zip.Store {
-			t.Errorf("expected zip.Store for %s, got %d", zf.Name, zf.Method)
+		if zf.Method != zip.Deflate {
+			t.Errorf("expected zip.Deflate for Android ZipInputStream compatibility on %s, got %d", zf.Name, zf.Method)
 		}
 		wantNames[zf.Name] = true
 	}
