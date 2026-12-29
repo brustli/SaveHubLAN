@@ -3,6 +3,7 @@ package agent
 import (
 	"archive/zip"
 	"context"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -154,6 +155,72 @@ func TestAgentEndToEndSyncProcessLockConflictAndAntiDeletion(t *testing.T) {
 	ag.sendHeartbeat(ctx)
 	if !srv.DeckStatus().Online {
 		t.Fatalf("expected PC server to mark Steam Deck online after heartbeat")
+	}
+}
+
+func TestAgentDualURLFailover(t *testing.T) {
+	// Allocate a guaranteed-closed local TCP port as the unreachable primary LAN URL.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+
+	// Spin up a live fallback server (simulating Tailscale endpoint).
+	pcBase := t.TempDir()
+	pcCfg := config.DefaultServerConfig(pcBase)
+	pcCfg.LocalSync.Mode = "disabled"
+	pcCfg.AuthToken = "dual-url-secret"
+
+	v, err := vault.Open(vault.Config{RootDir: pcCfg.VaultDir, MaxHistory: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	srv := server.New(pcCfg, v, hub, nil, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	deckBase := t.TempDir()
+	nandRoot := filepath.Join(deckBase, "eden", "nand")
+	userDir := filepath.Join(nandRoot, "user", "save", "0000000000000000", "11223344556677889900AABBCCDDEEFF")
+	gameDir := filepath.Join(userDir, "01007300020FA000")
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gameDir, "GameData.dat"), []byte("deck-travel-save"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := New(Config{
+		ServerURL:         deadURL,
+		FallbackServerURL: ts.URL,
+		AuthToken:         "dual-url-secret",
+		DeviceName:        "steam-deck",
+		NANDRoot:          nandRoot,
+		StateDir:          filepath.Join(deckBase, "state"),
+		DebounceSec:       1,
+		HeartbeatSec:      30,
+		MaxLocalBackups:   5,
+	})
+	ag.SetProcessChecker(func() (bool, error) { return false, nil })
+
+	ctx := context.Background()
+	rep := ag.ProbeStatus(ctx)
+	if !rep.ServerOnline || rep.ActiveServerURL != ts.URL {
+		t.Fatalf("expected ProbeStatus to fail over to %s, got online=%v active=%q", ts.URL, rep.ServerOnline, rep.ActiveServerURL)
+	}
+
+	ag.Reconcile(ctx)
+	g, err := v.GetGame(model.PlatformEden, "01007300020FA000")
+	if err != nil || g.Revision != 1 || g.SourceDevice != "steam-deck" {
+		t.Fatalf("expected Reconcile over fallback URL to upload rev1, got g=%+v err=%v", g, err)
+	}
+
+	ag.sendHeartbeat(ctx)
+	if !srv.DeckStatus().Online {
+		t.Fatalf("expected heartbeat over fallback URL to mark Steam Deck online")
 	}
 }
 

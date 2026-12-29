@@ -43,7 +43,9 @@ func IsAutoStartEnabled() bool {
 }
 
 // SetAutoStart toggles Windows per-user boot auto-start (no admin elevation required).
-func SetAutoStart(enable bool, exePath string) error {
+// When configPath is provided, the Run entry passes --config so booting from System32
+// still loads the intended config.yaml and Vault directory.
+func SetAutoStart(enable bool, exePath, configPath string) error {
 	subKey, _ := syscall.UTF16PtrFromString(runKeyPath)
 	valName, _ := syscall.UTF16PtrFromString(runValueName)
 	var hKey uintptr
@@ -59,6 +61,9 @@ func SetAutoStart(enable bool, exePath string) error {
 	}
 
 	cmd := fmt.Sprintf(`"%s"`, exePath)
+	if configPath != "" {
+		cmd = fmt.Sprintf(`"%s" --config "%s"`, exePath, configPath)
+	}
 	u, err := syscall.UTF16FromString(cmd)
 	if err != nil {
 		return err

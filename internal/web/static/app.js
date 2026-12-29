@@ -1226,7 +1226,10 @@
                   <span class="badge ${dev.cls}">${escapeHtml(dev.label)}</span>
                   <span class="badge badge-dev-other">${escapeHtml(noteLabel(h.note))}</span>
                 </div>
-                <button class="btn btn-secondary btn-sm" data-rollback="${escapeHtml(h.filename)}">回滚到此版本</button>
+                <div class="row-gap">
+                  <button class="btn btn-secondary btn-sm" data-hist-download="${escapeHtml(h.filename)}" title="下载此历史快照（含 TitleID 目录，可直接供手机 Eden 导入）">⬇ 下载</button>
+                  <button class="btn btn-secondary btn-sm" data-rollback="${escapeHtml(h.filename)}">回滚到此版本</button>
+                </div>
               </div>
               <div class="row-between small muted">
                 <span>保存于 ${escapeHtml(formatExact(h.created_at))}</span>
@@ -1242,6 +1245,22 @@
 
       const jumpBtn = $('btnJumpConflictFromHist');
       if (jumpBtn) jumpBtn.addEventListener('click', () => openConflictModal(g));
+
+      $('historyModalBody').querySelectorAll('[data-hist-download]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const fname = btn.dataset.histDownload;
+          const tok = getAuthToken();
+          const tokParam = tok ? `&token=${encodeURIComponent(tok)}` : '';
+          const url = `/api/games/${g.platform}/${g.title_id}/history/${encodeURIComponent(fname)}/download?format=eden_android${tokParam}`;
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = '';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          toast(`正在下载历史快照（${effectiveName(g)}）...`, 'ok');
+        });
+      });
 
       $('historyModalBody').querySelectorAll('[data-rollback]').forEach((btn) => {
         btn.addEventListener('click', async () => {

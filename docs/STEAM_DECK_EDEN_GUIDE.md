@@ -153,17 +153,72 @@ curl -sSL http://192.168.0.101:8765/install-deck.sh | bash
 
 ---
 
-## 第 4 步（可选）：配置 SRM 启动前防抢跑包装器
+## 第 4 步：配置 SRM 启动前防抢跑包装器（推荐）
 
-后台 `savehub-agent` 在 Steam Deck 休眠唤醒连上 Wi-Fi 后 **1～3 秒内**就会自动拉取新档。如果你希望点开游戏时哪怕刚连上 Wi-Fi 也绝不抢跑读旧档，可以在 SRM 的 Eden 解析器里修改两项：
+后台 `savehub-agent` 在 Steam Deck 休眠唤醒连上 Wi-Fi 后 **1～3 秒内**就会自动拉取新档。为了确保你唤醒掌机后秒点开游戏也**绝不抢跑读旧档**，推荐使用统一启动脚本 `/home/deck/.local/bin/eden-savehub-launch.sh`：
 
-- **Executable**：`/home/deck/.local/bin/savehub-agent`
-- **Command line arguments**：
-  ```text
-  pre-launch --timeout 5s -- /home/deck/Applications/Eden.AppImage -f -g "${filePath}"
+```bash
+cat <<'EOF' > ~/.local/bin/eden-savehub-launch.sh
+#!/usr/bin/env bash
+exec /home/deck/.local/bin/savehub-agent pre-launch --timeout 5s -- /home/deck/Applications/Eden.AppImage "$@"
+EOF
+chmod +x ~/.local/bin/eden-savehub-launch.sh
+```
+
+然后将 SRM 解析器 `Nintendo Switch - Eden` 中的 **Executable** 指向 `/home/deck/.local/bin/eden-savehub-launch.sh`（命令行参数保持 `--fullscreen "${filePath}"` 不变），点击 **Save to Steam** 即可让所有已入库和未来新加的游戏全部自动具备启动前同步保护：
+
+* 在外离线时：<200ms 快速超时放行，直接启动 Eden，零卡顿；
+* 在家/连网有新档时：最多等待 5 秒等后台拉取完最新存档，再通过 Linux `exec` 原生启动 Eden。
+
+---
+
+## 第 5 步：日常新增 Switch 游戏并加入 Steam 游戏模式
+
+之后每当你想往 Steam Deck 传新 Switch 游戏并在游戏模式直接游玩，只需两步（全程约 1～2 分钟）：
+
+### 1. 从 Windows PC 传 ROM 到 Steam Deck
+
+* **方式 A：一键命令行传输（推荐，免输密码 + 自动查空间 + 自动防重复）**
+  在 PC 的 SaveHubLAN 仓库目录运行：
+  ```powershell
+  # 传单个游戏本体或整合版 XCI（如 1G+1U）：直接传进 SRM 扫描目录 /home/deck/Applications/switchgames/
+  powershell -ExecutionPolicy Bypass -File .\scripts\push-rom-to-deck.ps1 -Path ".\sdtempdata\大神绝景版*.xci"
+
+  # 一次传多个游戏
+  powershell -ExecutionPolicy Bypass -File .\scripts\push-rom-to-deck.ps1 -Path ".\sdtempdata\*.xci"
+
+  # 如果有单独的升级补丁（Update）或 DLC .nsp，务必加 -UpdateOrDLC 传到临时目录，避免 SRM 扫出重复卡片
+  powershell -ExecutionPolicy Bypass -File .\scripts\push-rom-to-deck.ps1 -Path "D:\Switch\某游戏_UPD.nsp" -UpdateOrDLC
   ```
+* **方式 B：图形化 Xftp 拖拽**
+  SFTP 连上 Steam Deck，将游戏本体（`.xci` / `.nsp`）拖入 `/home/deck/Applications/switchgames/`；独立补丁/DLC 拖入 `/home/deck/Downloads/switch_updates/`。
 
-效果：离线时 <200ms 直接启动 Eden；在家有新档时最多等 5 秒拉完再通过 Linux `exec` 原生启动 Eden，对游戏模式无任何侵入。
+> **独立补丁/DLC 安装提醒**：若传了单独的 Update/DLC `.nsp`，需先在桌面模式打开 Eden → **文件（File）→ 安装文件至 NAND（Install Files to NAND）** 选它安装，装完后删掉临时文件即可；如果是已整合补丁的 `1G+1U` XCI 包，则无需此步。
+
+### 2. 在 Steam ROM Manager 刷新入库（3 次点击）
+
+1. Steam Deck 切到**桌面模式**，打开 **Steam ROM Manager**（弹窗提示关闭 Steam 时选 **Yes**）；
+2. 点击左侧 **Preview → Parse**，SRM 会自动扫描 `/home/deck/Applications/switchgames/` 并抓取新游戏的高清封面（不满意封面可点卡片左右箭头切换）；
+3. 点击 **Save to Steam**，等右上角提示 `Done adding/removing entries` 后关闭 SRM，双击桌面 **Return to Gaming Mode** 返回游戏模式即可开玩！
+
+> **三端存档互通小贴士**：
+> * 确认手机端和 Steam Deck 装的是**同一版本/区服（相同 16 位 TitleID）**的 ROM，且升级补丁/DLC 版本尽量一致（避免高版本存档在低版本游戏中无法读取）；
+> * 存档同步**无需任何额外配置**：`savehub-agent` 与 PC 服务端会自动按 TitleID 识别新游戏并全自动同步。
+
+---
+
+## 第 6 步（可选）：Steam Deck 双地址自动切换与外网漫游（Tailscale）
+
+`savehub-agent`（`0.4.0+`）支持同时配置局域网主地址与 Tailscale 备用地址（`~/.config/savehub-agent/config.yaml`）：
+
+```yaml
+server_url: "http://192.168.0.101:8765"
+fallback_server_url: "http://100.78.105.103:8765"
+```
+
+* 在家连自家 Wi-Fi 时：优先直连 `server_url`（局域网毫秒级低延迟）；
+* 外出连手机热点/酒店 Wi-Fi 时：若 Steam Deck 也登录了同一 Tailscale 账号，代理会自动无缝切换到 `fallback_server_url` 完成双向云存档同步！
+* **SteamOS 持久化安装 Tailscale**：由于 SteamOS 系统盘更新会重置 `/usr`，推荐使用社区持久化脚本 `tailscale-deck`（https://github.com/tailscale-dev/deck-tailscale ），并在 Tailscale 网页后台（https://login.tailscale.com/admin/machines ）对 PC、手机、Deck 三台设备点 `... → Disable key expiry`，防止 180 天后密钥过期掉线。
 
 ---
 
@@ -181,4 +236,7 @@ systemctl --user restart savehub-agent
 
 # 手动立刻触发一次同步对账
 ~/.local/bin/savehub-agent sync-once
+
+# 查看代理当前生效的后端地址与各游戏状态
+~/.local/bin/savehub-agent status
 ```

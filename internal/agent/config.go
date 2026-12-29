@@ -12,16 +12,31 @@ import (
 
 // Config configures the Steam Deck savehub-agent daemon.
 type Config struct {
-	ServerURL       string `json:"server_url"`
-	AuthToken       string `json:"auth_token"`
-	DeviceName      string `json:"device_name"`
-	NANDRoot        string `json:"nand_root"`
-	UserID          string `json:"user_id"`
-	StateDir        string `json:"state_dir"`
-	DebounceSec     int    `json:"debounce_sec"`
-	HeartbeatSec    int    `json:"heartbeat_sec"`
-	MaxLocalBackups int    `json:"max_local_backups"`
-	IPCSocket       string `json:"ipc_socket"`
+	ServerURL         string `json:"server_url"`
+	FallbackServerURL string `json:"fallback_server_url"`
+	AuthToken         string `json:"auth_token"`
+	DeviceName        string `json:"device_name"`
+	NANDRoot          string `json:"nand_root"`
+	UserID            string `json:"user_id"`
+	StateDir          string `json:"state_dir"`
+	DebounceSec       int    `json:"debounce_sec"`
+	HeartbeatSec      int    `json:"heartbeat_sec"`
+	MaxLocalBackups   int    `json:"max_local_backups"`
+	IPCSocket         string `json:"ipc_socket"`
+}
+
+// ConfiguredURLs returns deduplicated non-empty server endpoints in priority order.
+func (c Config) ConfiguredURLs() []string {
+	var out []string
+	if u := strings.TrimRight(strings.TrimSpace(c.ServerURL), "/"); u != "" {
+		out = append(out, u)
+	}
+	if fb := strings.TrimRight(strings.TrimSpace(c.FallbackServerURL), "/"); fb != "" {
+		if len(out) == 0 || out[0] != fb {
+			out = append(out, fb)
+		}
+	}
+	return out
 }
 
 // DefaultConfig returns sensible SteamOS defaults rooted under the user's home directory
@@ -64,6 +79,7 @@ func LoadConfig(path string) (Config, error) {
 	}
 
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	cfg.FallbackServerURL = strings.TrimRight(strings.TrimSpace(cfg.FallbackServerURL), "/")
 	if cfg.DeviceName == "" {
 		cfg.DeviceName = "steam-deck"
 	}
@@ -103,6 +119,8 @@ func parseAgentYAML(text string, cfg *Config) error {
 		switch key {
 		case "server_url":
 			cfg.ServerURL = val
+		case "fallback_server_url":
+			cfg.FallbackServerURL = val
 		case "auth_token":
 			cfg.AuthToken = val
 		case "device_name":

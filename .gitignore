@@ -10,6 +10,7 @@
 # Runtime data, vault storage, and logs
 /data/
 /vault/
+/sdtempdata/
 config.yaml
 agent.yaml
 

@@ -135,6 +135,32 @@ func TestServerFullRESTWorkflowAndWebUI(t *testing.T) {
 		t.Fatalf("unexpected eden_android download contents: err=%v files=%d", err, len(zr.File))
 	}
 
+	// 7b. Single history snapshot download returns valid ZIP & rejects nonexistent files.
+	var histResp model.HistoryResponse
+	mustGetJSON(t, ts.URL+"/api/games/eden/01007300020FA000/history", &histResp)
+	if len(histResp.History) == 0 {
+		t.Fatalf("expected non-empty history after updates/resolve")
+	}
+	firstHist := histResp.History[0]
+	hDlResp, err := http.Get(ts.URL + "/api/games/eden/01007300020FA000/history/" + firstHist.Filename + "/download?format=eden_android")
+	if err != nil || hDlResp.StatusCode != http.StatusOK {
+		t.Fatalf("history download failed: resp=%v err=%v", hDlResp, err)
+	}
+	if hDlResp.Header.Get("X-Content-Hash") != firstHist.ContentHash {
+		t.Fatalf("history download hash header mismatch: got=%s want=%s", hDlResp.Header.Get("X-Content-Hash"), firstHist.ContentHash)
+	}
+	hBytes, _ := io.ReadAll(hDlResp.Body)
+	hDlResp.Body.Close()
+	hzr, err := zip.NewReader(bytes.NewReader(hBytes), int64(len(hBytes)))
+	if err != nil || len(hzr.File) == 0 || !strings.HasPrefix(hzr.File[0].Name, "01007300020FA000/") {
+		t.Fatalf("unexpected history download zip: err=%v files=%d", err, len(hzr.File))
+	}
+	hMissResp, err := http.Get(ts.URL + "/api/games/eden/01007300020FA000/history/does_not_exist.zip/download")
+	if err != nil || hMissResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing history file, got %v %v", hMissResp, err)
+	}
+	hMissResp.Body.Close()
+
 	// 8. Steam Deck heartbeat updates health deck_agent.online = true.
 	hbResp, err := http.Post(ts.URL+"/api/agent/heartbeat", "application/json",
 		strings.NewReader(`{"device_name":"steam-deck","hostname":"steamdeck","eden_running":false,"synced_games":1}`))

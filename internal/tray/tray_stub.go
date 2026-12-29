@@ -14,6 +14,7 @@ type StateProvider struct {
 	TogglePause   func()
 	VaultDir      string
 	LogDir        string
+	ConfigPath    string
 	OnQuit        func()
 }
 
@@ -27,5 +28,5 @@ func (a *App) NotifyBalloon(title, message string, warning bool) {
 }
 func (a *App) Stop() {}
 
-func IsAutoStartEnabled() bool              { return false }
-func SetAutoStart(bool, string) error       { return nil }
+func IsAutoStartEnabled() bool                { return false }
+func SetAutoStart(bool, string, string) error { return nil }

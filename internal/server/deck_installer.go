@@ -43,6 +43,8 @@ if [ ! -f "$CONFIG_FILE" ]; then
   cat > "$CONFIG_FILE" <<'EOF'
 # SaveHub LAN Steam Deck Agent 配置文件
 server_url: %q
+# 可选备用外网地址（例如 Tailscale IP: "http://100.x.y.z:8765"，在家自动走主地址，出门自动切换）
+fallback_server_url: ""
 %s
 device_name: "steam-deck"
 # 留空自动探测 (~/.local/share/[Ee]den/nand 与 EmuDeck 路径)，也可手动填写

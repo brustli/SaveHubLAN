@@ -64,7 +64,7 @@ jobs:
             ninja-build ccache glslang-tools nasm yasm pkg-config python3 perl zip unzip autoconf automake libtool m4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -117,34 +117,34 @@ jobs:
           echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VER}" >> "$GITHUB_ENV"
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: cache-ccache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
-          key: eden-android-ccache-${{ inputs.target }}-${{ env.EDEN_SHA }}
+          key: eden-android-ccache-v2-${{ inputs.target }}-${{ env.EDEN_SHA }}
           restore-keys: |
-            eden-android-ccache-${{ inputs.target }}-
-            eden-android-ccache-
-          save-always: true
+            eden-android-ccache-v2-${{ inputs.target }}-
+            eden-android-ccache-v2-
 
       - name: Restore CPM source cache
-        uses: actions/cache@v4
+        id: cache-cpm
+        uses: actions/cache/restore@v4
         with:
           path: eden/.cache/cpm
-          key: eden-android-cpm-${{ hashFiles('eden/cpmfile.json') }}
+          key: eden-android-cpm-v2-${{ hashFiles('eden/cpmfile.json') }}
           restore-keys: |
-            eden-android-cpm-
-          save-always: true
+            eden-android-cpm-v2-
 
-      - name: Setup Gradle cache
-        uses: actions/cache@v4
+      - name: Restore Gradle cache
+        id: cache-gradle
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: eden-android-gradle-${{ hashFiles('eden/src/android/**/*.gradle*') }}
+          key: eden-android-gradle-v2-${{ hashFiles('eden/src/android/**/*.gradle*') }}
           restore-keys: |
-            eden-android-gradle-
-          save-always: true
+            eden-android-gradle-v2-
 
       - name: Build signed Eden SaveHub APK
         env:
@@ -154,6 +154,13 @@ jobs:
           CCACHE: "true"
           CCACHE_DIR: /home/runner/.ccache
           CCACHE_MAXSIZE: "5G"
+          # Critical on GitHub runners: NDK is freshly unpacked per job (new clang++ mtime),
+          # so compiler_check=content + nohashdir + sloppiness are required for real ccache hits!
+          CCACHE_COMPILERCHECK: content
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_BASEDIR: ${{ github.workspace }}/eden
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+          CCACHE_COMPRESSION: "true"
         run: |
           set -euo pipefail
           case "${{ inputs.target }}" in
@@ -221,3 +228,26 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "Eden SaveHub Edition (${{ inputs.target }} · ${EDEN_SHA})" \
             --notes-file release-notes.md
+
+      - name: Save ccache
+        if: always() && steps.cache-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: eden-android-ccache-v2-${{ inputs.target }}-${{ env.EDEN_SHA }}
+
+      - name: Save CPM source cache
+        if: always() && steps.cache-cpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: eden/.cache/cpm
+          key: eden-android-cpm-v2-${{ hashFiles('eden/cpmfile.json') }}
+
+      - name: Save Gradle cache
+        if: always() && steps.cache-gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: eden-android-gradle-v2-${{ hashFiles('eden/src/android/**/*.gradle*') }}

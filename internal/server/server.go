@@ -29,7 +29,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const ServerVersion = "0.2.0-m2"
+const ServerVersion = "0.2.1-m2"
 
 // AgentStatus tracks Steam Deck Agent's latest heartbeat report.
 type AgentStatus struct {
@@ -153,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/games/{platform}/{title_id}/download", s.handleDownloadGame)
 	mux.HandleFunc("POST /api/games/{platform}/{title_id}/upload", s.handleUploadGame)
 	mux.HandleFunc("GET /api/games/{platform}/{title_id}/history", s.handleGetHistory)
+	mux.HandleFunc("GET /api/games/{platform}/{title_id}/history/{filename}/download", s.handleDownloadHistory)
 	mux.HandleFunc("POST /api/games/{platform}/{title_id}/rollback", s.handleRollback)
 	mux.HandleFunc("POST /api/games/{platform}/{title_id}/resolve-conflict", s.handleResolveConflict)
 	mux.HandleFunc("GET /api/backup/export-all", s.handleExportAll)
@@ -514,6 +515,42 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleDownloadHistory(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	titleID := r.PathValue("title_id")
+	histFile := r.PathValue("filename")
+	format := defaultString(r.URL.Query().Get("format"), model.FormatEdenAndroid)
+	if format != model.FormatEdenAndroid && format != model.FormatFlat {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_FORMAT", "format 仅支持 eden_android 或 flat")
+		return
+	}
+
+	meta, item, err := s.vault.GetHistoryItem(platform, titleID, histFile)
+	if err != nil {
+		s.writeUploadError(w, err)
+		return
+	}
+
+	downloadName := vault.SafeHistoryDownloadFilename(meta, item)
+	if format == model.FormatFlat {
+		downloadName = strings.TrimSuffix(downloadName, ".zip") + "_flat.zip"
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+		asciiFallbackHistoryFilename(meta, item, format), url.PathEscape(downloadName)))
+	if item.ContentHash != "" {
+		w.Header().Set("X-Content-Hash", item.ContentHash)
+	}
+	w.Header().Set("X-Revision", strconv.Itoa(item.Revision))
+	w.Header().Set("X-Title-Id", meta.TitleID)
+	w.Header().Set("X-Download-Format", format)
+
+	if _, _, err := s.vault.DownloadHistory(platform, titleID, histFile, format, w); err != nil {
+		log.Printf("[http] download history %s/%s/%s failed: %v", platform, titleID, histFile, err)
+	}
+}
+
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	platform := r.PathValue("platform")
 	titleID := r.PathValue("title_id")
@@ -782,6 +819,14 @@ func asciiFallbackFilename(meta model.GameMeta, format string) string {
 		suffix = "_flat"
 	}
 	return fmt.Sprintf("%s_rev%d%s.zip", meta.TitleID, meta.Revision, suffix)
+}
+
+func asciiFallbackHistoryFilename(meta model.GameMeta, item model.HistoryItem, format string) string {
+	suffix := ""
+	if format == model.FormatFlat {
+		suffix = "_flat"
+	}
+	return fmt.Sprintf("%s_history_rev%d%s.zip", meta.TitleID, item.Revision, suffix)
 }
 
 func defaultString(val, fallback string) string {

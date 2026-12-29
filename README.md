@@ -30,11 +30,15 @@
   * **双地址并发自动切换（局域网 + Tailscale）**：支持同时配置主地址（如 `http://192.168.0.101:8765`）与备用地址（如 Tailscale `http://100.x.y.z:8765`），并发探测择优直连——在家不开 Tailscale（可照常开手机代理）毫秒级走局域网，在外开 Tailscale 自动走外网加密隧道，无需手动切换 IP；
   * 支持独立共存包名 **`Eden SaveHub`**（`dev.eden.eden_emulator.savehub`），与官方 Eden 并存互不覆盖；
   * 内置 [.github/workflows/build-eden-android.yml](.github/workflows/build-eden-android.yml)，云端自动拉取上游 Eden 源码、注入同步模块、使用持久化 Release 密钥签名并发布至 GitHub Releases（已启用 `ccache` / CPM / Gradle 缓存加速）。
+* **Steam Deck 静默同步与外网漫游（`cmd/savehub-agent/`）**：
+  * `systemd --user` 常驻后台（全部位于 `/home/deck/`，SteamOS 升级不丢失），支持休眠唤醒 Wall-Clock 跃迁检测、SSE 假死自动重连、60 秒定时兜底对账；
+  * **双地址自动切换（`server_url` + `fallback_server_url`）**：在家优先走局域网直连，出门配合 Tailscale 自动切外网加密隧道；
+  * **SRM 启动前防抢跑包装器（`pre-launch`）**：通过 `eden-savehub-launch.sh` 在启动 Eden 前最多等待 5 秒拉取最新云端存档，离线 <200ms 零阻塞放行。
 * **实机验证的防坏档与防冲突机制**：
   * 确定性目录内容 SHA-256 哈希（忽略 ZIP 压缩方式、顺序、时间戳与系统垃圾文件），Go 服务端与 Android Kotlin 端算法逐字节对齐；
   * 下载流（`format=eden_android` 与 `format=flat`）统一采用 `Deflate (BestSpeed)` 流式下发，100% 兼容 Android `ZipInputStream` / `ZipFile` 并显著压缩局域网传输体积；
   * Eden 运行期间**绝对进程锁**（Windows Win32 API / Linux `/proc`），退出自动防抖上传、解压校验哈希后原子替换 + 本地滚动备份；
-  * 本地空目录/删档**绝不清空云端**；首次存量不一致或双端离线冲突一律隔离至 `conflicts/`，网页并排对比裁决且败选版自动留底进 `history/`（滚动保留 10 份）；
+  * 本地空目录/删档**绝不清空云端**；首次存量不一致或双端离线冲突一律隔离至 `conflicts/`，网页并排对比裁决且败选版自动留底进 `history/`（滚动保留 10 份，支持 Web 端**单条历史快照一键下载或回滚**）；
   * 兼容 PC 规则模式 VPN（智能过滤 Clash/Wintun/VMware/UU 加速器等虚拟网卡），内置纯 Go 离线 SVG 二维码与可选物理网卡 mDNS，预留可选 `auth_token` 鉴权（方便配合 Tailscale/ZeroTier 扩展至外网）；
   * 移动端 Web UI 保留浏览器 `localStorage` 版本追踪、多文件批量导入以及 Chrome 固定目录直读直写（File System Access API + IndexedDB）。
 
@@ -71,6 +75,33 @@ curl --noproxy '*' -sSL http://<PC局域网IP>:8765/install-deck.sh | bash
 2. 打开 **`Eden SaveHub`** → **设置 → SaveHub LAN 云存档** → 确认 PC 局域网地址 → 点击 **「测试连接」** 与 **「立即全量同步」**，之后进出游戏即全程自动同步；
 3. **未来跟随上游 Eden 升级**：进入仓库 **Actions → `Build Eden Android (SaveHub Edition)` → `Run workflow`**，选择构建风味（`standard` / `legacy` / `optimized`）即可云端自动构建并发布新 Release，手机直接覆盖安装并完整保留本地数据（需预先在仓库 Secrets 配置持久化签名密钥 `EDEN_KEYSTORE_B64`、`EDEN_KEYSTORE_PASS`、`EDEN_KEY_ALIAS`）。
 
+### 6. 日常运维：Vault 异地定时备份 & Steam Deck 一键传新游戏
+
+* **PC Vault 二次异地备份**（防止单机硬盘故障，支持增量复制、ZIP 快照与自动注册每日计划任务）：
+  ```powershell
+  # 增量备份到 OneDrive / 移动硬盘 / NAS 目录
+  powershell -ExecutionPolicy Bypass -File .\scripts\backup-vault.ps1 -DestDir "D:\Backups\SaveHubVault"
+
+  # 注册每日 23:30 自动定时快照（保留最近 14 份 ZIP，免管理员权限）
+  powershell -ExecutionPolicy Bypass -File .\scripts\backup-vault.ps1 -DestDir "D:\Backups\SaveHubZips" -ZipSnapshot -KeepSnapshots 14 -RegisterDailyTask -TaskTime "23:30"
+  ```
+* **向 Steam Deck 一键推送新 Switch ROM**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\push-rom-to-deck.ps1 -Path ".\sdtempdata\新游戏.xci"
+  ```
+  传完后在 Steam Deck 打开 Steam ROM Manager → `Parse` → `Save to Steam` 即可加入游戏模式（详见 [docs/STEAM_DECK_EDEN_GUIDE.md](docs/STEAM_DECK_EDEN_GUIDE.md) 第 5 步）。
+* **Tailscale 长期运行小贴士**：在 Tailscale 管理台（https://login.tailscale.com/admin/machines ）对已接入设备点击 `... → Disable key expiry`，避免 180 天后密钥过期导致外网断连。
+
+---
+
+## 多模拟器扩展路线（Roadmap）
+
+Vault 与 REST API 已按 `vault/<platform>/<title_id>/` 两级命名空间与 [internal/adapter/](internal/adapter/) 抽象隔离，未来扩展至其他模拟器无需改动核心引擎与同步协议：
+
+* **Ryujinx / Kenji-NX**：新增 `kenji-nx` 平台适配器，映射 `bis/user/save/<save_id>/0` 与 TitleID 关联表；
+* **RetroArch / PSP (PPSSPP) / PS2 (PCSX2) / 3DS (Azahar)**：按核心/游戏哈希注册平台目录，复用相同的确定性目录哈希、滚动历史、冲突隔离与 Web UI 卡片视图；
+* **PC 独立游戏自定义目录**：通过配置声明 `platform: pc` 与自定义本地路径映射，实现 PC 与 Steam Deck 间的非 Steam 云存档同步。
+
 ---
 
 ## 仓库目录结构
@@ -85,9 +116,9 @@ SaveHubLAN/
 │   ├── apply_savehub.py             # 上游 Eden Android 幂等注入脚本
 │   └── src/org/yuzu/yuzu_emu/savehub/  # 原生 Kotlin 同步模块与 Material 3 设置弹窗
 ├── .github/workflows/
-│   └── build-eden-android.yml       # GitHub Actions 云端编译与 Release 发布工作流
-├── scripts/                         # Windows 编译与防火墙脚本
-├── docs/STEAM_DECK_EDEN_GUIDE.md    # Steam Deck 完整配置与部署指南
+│   └── build-eden-android.yml       # GitHub Actions 云端编译与 Release 发布工作流（含 ccache 内容哈希缓存）
+├── scripts/                         # 编译、防火墙、TitleDB 更新、Vault 备份、Deck ROM 推送脚本
+├── docs/STEAM_DECK_EDEN_GUIDE.md    # Steam Deck 完整配置、新游戏入库与部署指南
 └── SPEC.md                          # 完整需求与架构规格文档
 ```
 

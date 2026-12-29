@@ -41,6 +41,9 @@ func main() {
 	if cfgPath == "" {
 		cfgPath = filepath.Join(baseDir, "config.yaml")
 	}
+	if absCfg, absErr := filepath.Abs(cfgPath); absErr == nil {
+		cfgPath = absCfg
+	}
 
 	cfg, err := config.LoadOrCreateServerConfig(cfgPath, baseDir)
 	if err != nil {
@@ -148,6 +151,7 @@ func main() {
 		TogglePause:   func() { pcWatcher.SetPaused(!pcWatcher.IsPaused()) },
 		VaultDir:      cfg.VaultDir,
 		LogDir:        cfg.LogDir,
+		ConfigPath:    cfgPath,
 		OnQuit:        shutdown,
 	})
 
@@ -192,7 +196,17 @@ func resolveBaseDir(cfgFlag string) string {
 	}
 	exe, err := os.Executable()
 	if err == nil {
-		return filepath.Dir(exe)
+		exeDir := filepath.Dir(exe)
+		if _, statErr := os.Stat(filepath.Join(exeDir, "config.yaml")); statErr == nil {
+			return exeDir
+		}
+		// When running dist\savehub-server.exe from Explorer or Windows boot Run key,
+		// prefer parent directory if config.yaml lives at repo root.
+		parentDir := filepath.Dir(exeDir)
+		if _, statErr := os.Stat(filepath.Join(parentDir, "config.yaml")); statErr == nil {
+			return parentDir
+		}
+		return exeDir
 	}
 	return "."
 }

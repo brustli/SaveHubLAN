@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -14,15 +16,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"savehub/internal/model"
 )
 
-// Client communicates with the PC SaveHub LAN server over direct LAN HTTP/SSE
-// (explicitly bypassing HTTP_PROXY so Steam Deck proxy settings never break LAN sync).
+// Client communicates with the PC SaveHub LAN server over direct LAN or Tailscale HTTP/SSE
+// (explicitly bypassing HTTP_PROXY so Steam Deck proxy settings never break sync) with
+// automatic primary + fallback dual-URL failover.
 type Client struct {
-	baseURL    string
+	mu         sync.RWMutex
+	urls       []string
+	activeIdx  int
 	authToken  string
 	httpClient *http.Client
 	sseClient  *http.Client
@@ -34,15 +40,20 @@ type SSEMessage struct {
 	Data  string
 }
 
-// NewClient constructs a direct-LAN HTTP/SSE client.
+// NewClient constructs a direct HTTP/SSE client with a single URL.
 func NewClient(baseURL, authToken string) *Client {
+	return NewClientWithFallback(baseURL, "", authToken)
+}
+
+// NewClientWithFallback constructs a dual-URL HTTP/SSE client supporting automatic LAN + Tailscale failover.
+func NewClientWithFallback(primaryURL, fallbackURL, authToken string) *Client {
 	dialer := &net.Dialer{
 		Timeout:   3 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
 	baseTransport := func() *http.Transport {
 		return &http.Transport{
-			Proxy:                 nil, // Always connect directly to LAN PC server
+			Proxy:                 nil, // Always connect directly to LAN / Tailscale PC server
 			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     false,
 			MaxIdleConns:          10,
@@ -54,8 +65,19 @@ func NewClient(baseURL, authToken string) *Client {
 	sseTr := baseTransport()
 	sseTr.ResponseHeaderTimeout = 10 * time.Second
 
+	var urls []string
+	if u := strings.TrimRight(strings.TrimSpace(primaryURL), "/"); u != "" {
+		urls = append(urls, u)
+	}
+	if fb := strings.TrimRight(strings.TrimSpace(fallbackURL), "/"); fb != "" {
+		if len(urls) == 0 || urls[0] != fb {
+			urls = append(urls, fb)
+		}
+	}
+
 	return &Client{
-		baseURL:   strings.TrimRight(baseURL, "/"),
+		urls:      urls,
+		activeIdx: 0,
 		authToken: authToken,
 		httpClient: &http.Client{
 			Transport: baseTransport(),
@@ -66,6 +88,144 @@ func NewClient(baseURL, authToken string) *Client {
 			Timeout:   0, // Streaming connection has no overall timeout
 		},
 	}
+}
+
+// ActiveURL returns the currently selected server URL.
+func (c *Client) ActiveURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.urls) == 0 {
+		return ""
+	}
+	return c.urls[c.activeIdx]
+}
+
+// ProbeBestURL races all configured endpoints in parallel and activates the fastest reachable one.
+func (c *Client) ProbeBestURL(ctx context.Context) string {
+	c.mu.RLock()
+	candidates := append([]string(nil), c.urls...)
+	c.mu.RUnlock()
+
+	if len(candidates) == 0 {
+		return ""
+	}
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	type res struct {
+		idx int
+		url string
+	}
+	winCh := make(chan res, len(candidates))
+	var wg sync.WaitGroup
+	for i, u := range candidates {
+		wg.Add(1)
+		go func(idx int, base string) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/api/health", nil)
+			if err != nil {
+				return
+			}
+			c.addAuth(req)
+			resp, err := c.httpClient.Do(req)
+			if err != nil {
+				return
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized {
+				select {
+				case winCh <- res{idx: idx, url: base}:
+					cancel()
+				default:
+				}
+			}
+		}(i, u)
+	}
+	go func() {
+		wg.Wait()
+		close(winCh)
+	}()
+
+	if w, ok := <-winCh; ok {
+		c.setActiveIdx(w.idx)
+		return w.url
+	}
+	return c.ActiveURL()
+}
+
+func (c *Client) setActiveIdx(idx int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if idx >= 0 && idx < len(c.urls) && idx != c.activeIdx {
+		log.Printf("[agent] switched active server endpoint -> %s", c.urls[idx])
+		c.activeIdx = idx
+	}
+}
+
+func (c *Client) orderedIndices() []int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	n := len(c.urls)
+	if n == 0 {
+		return nil
+	}
+	order := make([]int, 0, n)
+	order = append(order, c.activeIdx)
+	for i := 0; i < n; i++ {
+		if i != c.activeIdx {
+			order = append(order, i)
+		}
+	}
+	return order
+}
+
+func (c *Client) urlAt(idx int) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.urls[idx]
+}
+
+// httpStatusError indicates the server WAS reachable and returned a non-2xx HTTP status,
+// so failover should not treat an auth or client error as a dead endpoint.
+type httpStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *httpStatusError) Error() string { return e.msg }
+
+func isServerReachableErr(err error) bool {
+	var se *httpStatusError
+	return errors.As(err, &se)
+}
+
+func (c *Client) callWithFailover(ctx context.Context, fn func(baseURL string) error) error {
+	indices := c.orderedIndices()
+	if len(indices) == 0 {
+		return errors.New("no server URL configured")
+	}
+	var lastErr error
+	for _, idx := range indices {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		base := c.urlAt(idx)
+		err := fn(base)
+		if err == nil {
+			c.setActiveIdx(idx)
+			return nil
+		}
+		lastErr = err
+		if isServerReachableErr(err) {
+			c.setActiveIdx(idx)
+			return err
+		}
+	}
+	return lastErr
 }
 
 func (c *Client) addAuth(req *http.Request) {
@@ -89,162 +249,189 @@ func (c *Client) SendHeartbeat(ctx context.Context, payload HeartbeatPayload) er
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/agent/heartbeat", bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c.addAuth(req)
+	return c.callWithFailover(ctx, func(baseURL string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/agent/heartbeat", bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		c.addAuth(req)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("heartbeat HTTP %d", resp.StatusCode)
-	}
-	return nil
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &httpStatusError{code: resp.StatusCode, msg: fmt.Sprintf("heartbeat HTTP %d", resp.StatusCode)}
+		}
+		return nil
+	})
 }
 
 // ListGames fetches all Vault games (including ignored/archived so Agent knows what to skip).
 func (c *Client) ListGames(ctx context.Context) ([]model.GameMeta, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/games?include_ignored=true&include_archived=true", nil)
-	if err != nil {
-		return nil, err
-	}
-	c.addAuth(req)
+	var games []model.GameMeta
+	err := c.callWithFailover(ctx, func(baseURL string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/games?include_ignored=true&include_archived=true", nil)
+		if err != nil {
+			return err
+		}
+		c.addAuth(req)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("list games HTTP %d", resp.StatusCode)
-	}
-	var body struct {
-		Games []model.GameMeta `json:"games"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, err
-	}
-	return body.Games, nil
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &httpStatusError{code: resp.StatusCode, msg: fmt.Sprintf("list games HTTP %d", resp.StatusCode)}
+		}
+		var body struct {
+			Games []model.GameMeta `json:"games"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			return err
+		}
+		games = body.Games
+		return nil
+	})
+	return games, err
 }
 
 // UploadGame streams a canonical ZIP file to POST /api/games/{platform}/{title_id}/upload.
 func (c *Client) UploadGame(ctx context.Context, platform, titleID, zipPath, sourceDevice, baseHash string) (model.UploadResult, int, error) {
-	f, err := os.Open(zipPath)
-	if err != nil {
-		return model.UploadResult{}, 0, err
-	}
-	defer f.Close()
-
-	pr, pw := io.Pipe()
-	mw := multipart.NewWriter(pw)
-
-	go func() {
-		var writeErr error
-		defer func() {
-			_ = mw.Close()
-			if writeErr != nil {
-				_ = pw.CloseWithError(writeErr)
-			} else {
-				_ = pw.Close()
-			}
-		}()
-
-		if err := mw.WriteField("source_device", sourceDevice); err != nil {
-			writeErr = err
-			return
+	var outRes model.UploadResult
+	var outCode int
+	err := c.callWithFailover(ctx, func(baseURL string) error {
+		f, err := os.Open(zipPath)
+		if err != nil {
+			return err
 		}
-		if baseHash != "" {
-			if err := mw.WriteField("base_hash", baseHash); err != nil {
+		defer f.Close()
+
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+
+		go func() {
+			var writeErr error
+			defer func() {
+				_ = mw.Close()
+				if writeErr != nil {
+					_ = pw.CloseWithError(writeErr)
+				} else {
+					_ = pw.Close()
+				}
+			}()
+
+			if err := mw.WriteField("source_device", sourceDevice); err != nil {
 				writeErr = err
 				return
 			}
-		}
-		fw, err := mw.CreateFormFile("file", filepath.Base(zipPath))
+			if baseHash != "" {
+				if err := mw.WriteField("base_hash", baseHash); err != nil {
+					writeErr = err
+					return
+				}
+			}
+			fw, err := mw.CreateFormFile("file", filepath.Base(zipPath))
+			if err != nil {
+				writeErr = err
+				return
+			}
+			if _, err := io.Copy(fw, f); err != nil {
+				writeErr = err
+				return
+			}
+		}()
+
+		endpoint := fmt.Sprintf("%s/api/games/%s/%s/upload", baseURL, platform, titleID)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, pr)
 		if err != nil {
-			writeErr = err
-			return
+			return err
 		}
-		if _, err := io.Copy(fw, f); err != nil {
-			writeErr = err
-			return
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		c.addAuth(req)
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
 		}
-	}()
+		defer resp.Body.Close()
 
-	endpoint := fmt.Sprintf("%s/api/games/%s/%s/upload", c.baseURL, platform, titleID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, pr)
-	if err != nil {
-		return model.UploadResult{}, 0, err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	c.addAuth(req)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return model.UploadResult{}, 0, err
-	}
-	defer resp.Body.Close()
-
-	var result model.UploadResult
-	_ = json.NewDecoder(resp.Body).Decode(&result)
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusConflict {
-		return result, resp.StatusCode, fmt.Errorf("upload %s/%s failed with HTTP %d", platform, titleID, resp.StatusCode)
-	}
-	return result, resp.StatusCode, nil
+		var result model.UploadResult
+		_ = json.NewDecoder(resp.Body).Decode(&result)
+		outRes = result
+		outCode = resp.StatusCode
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusConflict {
+			return &httpStatusError{
+				code: resp.StatusCode,
+				msg:  fmt.Sprintf("upload %s/%s failed with HTTP %d", platform, titleID, resp.StatusCode),
+			}
+		}
+		return nil
+	})
+	return outRes, outCode, err
 }
 
 // DownloadGameFlat downloads a game's latest canonical flat ZIP to dstPath.
 func (c *Client) DownloadGameFlat(ctx context.Context, platform, titleID, dstPath string) (contentHash string, revision int, err error) {
-	endpoint := fmt.Sprintf("%s/api/games/%s/%s/download?format=flat", c.baseURL, platform, titleID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return "", 0, err
-	}
-	c.addAuth(req)
+	err = c.callWithFailover(ctx, func(baseURL string) error {
+		endpoint := fmt.Sprintf("%s/api/games/%s/%s/download?format=flat", baseURL, platform, titleID)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return err
+		}
+		c.addAuth(req)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("download %s/%s HTTP %d", platform, titleID, resp.StatusCode)
-	}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &httpStatusError{
+				code: resp.StatusCode,
+				msg:  fmt.Sprintf("download %s/%s HTTP %d", platform, titleID, resp.StatusCode),
+			}
+		}
 
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-		return "", 0, err
-	}
-	tmp := dstPath + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return "", 0, err
-	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return "", 0, err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return "", 0, err
-	}
-	if err := os.Rename(tmp, dstPath); err != nil {
-		_ = os.Remove(tmp)
-		return "", 0, err
-	}
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return err
+		}
+		tmp := dstPath + ".tmp"
+		out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, resp.Body); err != nil {
+			_ = out.Close()
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := out.Close(); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, dstPath); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
 
-	contentHash = resp.Header.Get("X-Content-Hash")
-	revision, _ = strconv.Atoi(resp.Header.Get("X-Revision"))
-	return contentHash, revision, nil
+		contentHash = resp.Header.Get("X-Content-Hash")
+		revision, _ = strconv.Atoi(resp.Header.Get("X-Revision"))
+		return nil
+	})
+	return contentHash, revision, err
 }
 
 // StreamSSE connects to GET /api/events and invokes onEvent for every SSE frame until disconnect.
 func (c *Client) StreamSSE(ctx context.Context, onEvent func(SSEMessage)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/events", nil)
+	baseURL := c.ProbeBestURL(ctx)
+	if baseURL == "" {
+		return errors.New("no server URL configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/events", nil)
 	if err != nil {
 		return err
 	}

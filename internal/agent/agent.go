@@ -18,7 +18,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const AgentVersion = "0.3.1-m3"
+const AgentVersion = "0.4.0-m3"
 
 type persistedState struct {
 	Games map[string]string `json:"games"` // TitleID -> last_synced_hash
@@ -55,7 +55,7 @@ func New(cfg Config) *Agent {
 	hn, _ := os.Hostname()
 	a := &Agent{
 		cfg:            cfg,
-		client:         NewClient(cfg.ServerURL, cfg.AuthToken),
+		client:         NewClientWithFallback(cfg.ServerURL, cfg.FallbackServerURL, cfg.AuthToken),
 		eden:           adp,
 		isRunning:      adp.IsRunning,
 		statePath:      filepath.Join(cfg.StateDir, "state.json"),
@@ -79,23 +79,26 @@ func (a *Agent) SetProcessChecker(fn func() (bool, error)) {
 
 // StatusReport summarizes local Eden detection & connectivity for `savehub-agent status`.
 type StatusReport struct {
-	Version      string `json:"version"`
-	ServerURL    string `json:"server_url"`
-	DeviceName   string `json:"device_name"`
-	SaveRoot     string `json:"save_root"`
-	UserID       string `json:"user_id"`
-	LocalGames   int    `json:"local_games"`
-	EdenRunning  bool   `json:"eden_running"`
-	ServerOnline bool   `json:"server_online"`
-	Error        string `json:"error,omitempty"`
+	Version           string `json:"version"`
+	ServerURL         string `json:"server_url"`
+	FallbackServerURL string `json:"fallback_server_url,omitempty"`
+	ActiveServerURL   string `json:"active_server_url,omitempty"`
+	DeviceName        string `json:"device_name"`
+	SaveRoot          string `json:"save_root"`
+	UserID            string `json:"user_id"`
+	LocalGames        int    `json:"local_games"`
+	EdenRunning       bool   `json:"eden_running"`
+	ServerOnline      bool   `json:"server_online"`
+	Error             string `json:"error,omitempty"`
 }
 
 // ProbeStatus inspects local Eden paths and server reachability without mutating files.
 func (a *Agent) ProbeStatus(ctx context.Context) StatusReport {
 	rep := StatusReport{
-		Version:    AgentVersion,
-		ServerURL:  a.cfg.ServerURL,
-		DeviceName: a.cfg.DeviceName,
+		Version:           AgentVersion,
+		ServerURL:         a.cfg.ServerURL,
+		FallbackServerURL: a.cfg.FallbackServerURL,
+		DeviceName:        a.cfg.DeviceName,
 	}
 	if sr, err := a.eden.DetectSaveRoot(); err == nil {
 		rep.SaveRoot = sr
@@ -107,10 +110,11 @@ func (a *Agent) ProbeStatus(ctx context.Context) StatusReport {
 		rep.Error = err.Error()
 	}
 	rep.EdenRunning, _ = a.isRunning()
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if _, err := a.client.ListGames(probeCtx); err == nil {
 		rep.ServerOnline = true
+		rep.ActiveServerURL = a.client.ActiveURL()
 	}
 	return rep
 }
@@ -361,7 +365,7 @@ func (a *Agent) runSSELoop(ctx context.Context) {
 func (a *Agent) handleSSEEvent(ctx context.Context, msg SSEMessage) {
 	switch msg.Event {
 	case "connected":
-		log.Printf("[agent] SSE connected to %s; running reconciliation", a.cfg.ServerURL)
+		log.Printf("[agent] SSE connected to %s; running reconciliation", a.client.ActiveURL())
 		go a.Reconcile(ctx)
 
 	case "game_updated", "conflict_resolved":

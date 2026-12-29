@@ -468,6 +468,76 @@ func (v *Vault) GetHistory(platform, titleID string) (model.HistoryResponse, err
 	}, nil
 }
 
+// GetHistoryItem validates and returns metadata for a single history snapshot ZIP.
+func (v *Vault) GetHistoryItem(platform, titleID, historyFilename string) (model.GameMeta, model.HistoryItem, error) {
+	p, tid, err := normalizeIDs(platform, titleID)
+	if err != nil {
+		return model.GameMeta{}, model.HistoryItem{}, err
+	}
+	if historyFilename == "" || filepath.Base(historyFilename) != historyFilename || !strings.HasSuffix(strings.ToLower(historyFilename), ".zip") {
+		return model.GameMeta{}, model.HistoryItem{}, ErrHistoryNotFound
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+
+	meta, err := v.readGameMetaLocked(p, tid)
+	if err != nil {
+		return model.GameMeta{}, model.HistoryItem{}, err
+	}
+	histZipPath := filepath.Join(v.historyDir(p, tid), historyFilename)
+	if _, err := os.Stat(histZipPath); err != nil {
+		return model.GameMeta{}, model.HistoryItem{}, ErrHistoryNotFound
+	}
+	items, err := v.listHistoryLocked(p, tid)
+	if err == nil {
+		for _, it := range items {
+			if it.Filename == historyFilename {
+				return meta, it, nil
+			}
+		}
+	}
+	return meta, model.HistoryItem{Filename: historyFilename}, nil
+}
+
+// DownloadHistory writes a single history snapshot ZIP into w in the requested format ("eden_android" or "flat").
+func (v *Vault) DownloadHistory(platform, titleID, historyFilename, format string, w io.Writer) (model.GameMeta, model.HistoryItem, error) {
+	p, tid, err := normalizeIDs(platform, titleID)
+	if err != nil {
+		return model.GameMeta{}, model.HistoryItem{}, err
+	}
+	if historyFilename == "" || filepath.Base(historyFilename) != historyFilename || !strings.HasSuffix(strings.ToLower(historyFilename), ".zip") {
+		return model.GameMeta{}, model.HistoryItem{}, ErrHistoryNotFound
+	}
+	v.mu.RLock()
+	meta, err := v.readGameMetaLocked(p, tid)
+	if err != nil {
+		v.mu.RUnlock()
+		return model.GameMeta{}, model.HistoryItem{}, err
+	}
+	histZipPath := filepath.Join(v.historyDir(p, tid), historyFilename)
+	if _, statErr := os.Stat(histZipPath); statErr != nil {
+		v.mu.RUnlock()
+		return model.GameMeta{}, model.HistoryItem{}, ErrHistoryNotFound
+	}
+	var matched model.HistoryItem
+	matched.Filename = historyFilename
+	if items, listErr := v.listHistoryLocked(p, tid); listErr == nil {
+		for _, it := range items {
+			if it.Filename == historyFilename {
+				matched = it
+				break
+			}
+		}
+	}
+	// Stream while holding RLock so concurrent pruning cannot remove the snapshot mid-read.
+	err = ziputil.StreamDownloadZip(histZipPath, format, tid, w)
+	v.mu.RUnlock()
+	if err != nil {
+		return model.GameMeta{}, model.HistoryItem{}, err
+	}
+	return meta, matched, nil
+}
+
 // Rollback promotes a history snapshot back to latest.zip, first backing up the current latest.zip.
 func (v *Vault) Rollback(platform, titleID, historyFilename, actorDevice string) (model.GameMeta, error) {
 	p, tid, err := normalizeIDs(platform, titleID)
@@ -810,6 +880,25 @@ func SafeDownloadFilename(meta model.GameMeta) string {
 		return fmt.Sprintf("00_云端最新_rev%d_%s_%s_%s.zip", meta.Revision, timeTag, devTag, meta.TitleID)
 	}
 	return fmt.Sprintf("00_云端最新_%s_rev%d_%s_%s_%s.zip", name, meta.Revision, timeTag, devTag, meta.TitleID)
+}
+
+// SafeHistoryDownloadFilename formats a clear download filename for a historical snapshot.
+func SafeHistoryDownloadFilename(meta model.GameMeta, item model.HistoryItem) string {
+	name := strings.TrimSpace(meta.EffectiveName())
+	name = unsafeFileCharsRe.ReplaceAllString(name, "_")
+	name = strings.Trim(name, " ._")
+
+	ts := item.CreatedAt.Local()
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	timeTag := ts.Format("0102-1504")
+	devTag := shortDeviceTag(item.SourceDevice)
+
+	if name == "" || strings.EqualFold(name, meta.TitleID) {
+		return fmt.Sprintf("历史快照_rev%d_%s_%s_%s.zip", item.Revision, timeTag, devTag, meta.TitleID)
+	}
+	return fmt.Sprintf("历史快照_%s_rev%d_%s_%s_%s.zip", name, item.Revision, timeTag, devTag, meta.TitleID)
 }
 
 func shortDeviceTag(dev string) string {

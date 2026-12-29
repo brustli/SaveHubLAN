@@ -151,6 +151,7 @@ type StateProvider struct {
 	TogglePause  func()
 	VaultDir     string
 	LogDir       string
+	ConfigPath   string
 	OnQuit       func()
 }
 
@@ -444,7 +445,7 @@ func (a *App) handleCommand(id uintptr) {
 		if err == nil {
 			exePath, _ = filepath.Abs(exePath)
 			next := !IsAutoStartEnabled()
-			if err := SetAutoStart(next, exePath); err == nil {
+			if err := SetAutoStart(next, exePath, a.provider.ConfigPath); err == nil {
 				msg := "已开启 Windows 开机自动启动"
 				if !next {
 					msg = "已关闭 Windows 开机自动启动"
