@@ -264,10 +264,45 @@ func (c *Client) StreamSSE(ctx context.Context, onEvent func(SSEMessage)) error 
 	var curEvent string
 	var dataLines []string
 
+	// Watchdog: PC server sends ": keepalive" every 20s. If nothing arrives for 50s
+	// (e.g. half-open TCP socket after Steam Deck sleep or PC restart), close body to force reconnect.
+	const idleTimeout = 50 * time.Second
+	activityCh := make(chan struct{}, 1)
+	stopWatchdog := make(chan struct{})
+	defer close(stopWatchdog)
+	go func() {
+		timer := time.NewTimer(idleTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-stopWatchdog:
+				return
+			case <-ctx.Done():
+				_ = resp.Body.Close()
+				return
+			case <-activityCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(idleTimeout)
+			case <-timer.C:
+				_ = resp.Body.Close()
+				return
+			}
+		}
+	}()
+
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			return err
+		}
+		select {
+		case activityCh <- struct{}{}:
+		default:
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {

@@ -18,7 +18,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const AgentVersion = "0.3.0-m3"
+const AgentVersion = "0.3.1-m3"
 
 type persistedState struct {
 	Games map[string]string `json:"games"` // TitleID -> last_synced_hash
@@ -39,10 +39,11 @@ type Agent struct {
 	lastSynced     map[string]string
 	lastSeenDisk   map[string]string
 	dirtySince     map[string]time.Time
-	conflictedHash map[string]string // Suppresses duplicate conflict upload spam
-	pendingPull    map[string]bool
-	edenRunning    bool
-	wakeCh         chan struct{}
+	conflictedHash   map[string]string // Suppresses duplicate conflict upload spam
+	pendingPull      map[string]bool
+	pendingReconcile bool
+	edenRunning      bool
+	wakeCh           chan struct{}
 }
 
 // New creates a Steam Deck Agent instance.
@@ -201,6 +202,9 @@ func (a *Agent) HandlePreLaunchSync(ctx context.Context) string {
 func (a *Agent) Reconcile(ctx context.Context) {
 	running, _ := a.isRunning()
 	if running {
+		a.mu.Lock()
+		a.pendingReconcile = true
+		a.mu.Unlock()
 		return
 	}
 
@@ -232,34 +236,39 @@ func (a *Agent) Reconcile(ctx context.Context) {
 }
 
 func (a *Agent) runWakeDetector(ctx context.Context) {
-	// Detects Steam Deck Sleep/Resume by watching for wall-clock jumps > 5s on a 1s ticker.
+	// Detects Steam Deck Sleep/Resume by comparing WALL CLOCK (stripping Go's monotonic
+	// clock via .Round(0), because CLOCK_MONOTONIC freezes during Linux S2idle/S3 suspend!).
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
-	lastWall := time.Now()
+	lastWall := time.Now().Round(0)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
-			if now.Sub(lastWall) > 5*time.Second {
-				log.Printf("[agent] sleep/resume detected (delta=%v); triggering fast reconnect & sync", now.Sub(lastWall).Round(time.Second))
+		case nowRaw := <-ticker.C:
+			nowWall := nowRaw.Round(0)
+			delta := nowWall.Sub(lastWall)
+			if delta > 5*time.Second {
+				log.Printf("[agent] sleep/resume detected (wall delta=%v); triggering fast reconnect & sync", delta.Round(time.Second))
 				select {
 				case a.wakeCh <- struct{}{}:
 				default:
 				}
 				go func() {
-					// Brief 1s pause for SteamOS Wi-Fi interface to restore, then sync!
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(1 * time.Second):
+					// SteamOS Wi-Fi typically re-associates within 1-5s after wake; probe twice.
+					for _, wait := range []time.Duration{1500 * time.Millisecond, 4 * time.Second} {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(wait):
+						}
+						a.sendHeartbeat(ctx)
+						a.Reconcile(ctx)
 					}
-					a.sendHeartbeat(ctx)
-					a.Reconcile(ctx)
 				}()
 			}
-			lastWall = now
+			lastWall = nowWall
 		}
 	}
 }
@@ -395,8 +404,10 @@ func (a *Agent) handleSSEEvent(ctx context.Context, msg SSEMessage) {
 func (a *Agent) runProcessAndDiskLoop(ctx context.Context) {
 	procTicker := time.NewTicker(2 * time.Second)
 	scanTicker := time.NewTicker(3 * time.Second)
+	periodicTicker := time.NewTicker(60 * time.Second)
 	defer procTicker.Stop()
 	defer scanTicker.Stop()
+	defer periodicTicker.Stop()
 
 	wasRunning := false
 	var exitSyncAt time.Time
@@ -435,6 +446,14 @@ func (a *Agent) runProcessAndDiskLoop(ctx context.Context) {
 			}
 			a.scanIdleChanges(ctx)
 			a.flushPendingPulls(ctx)
+
+		case <-periodicTicker.C:
+			running, _ := a.isRunning()
+			if running {
+				continue
+			}
+			// Safety net: periodic idle reconcile catches any missed SSE event or post-restart gap.
+			a.Reconcile(ctx)
 		}
 	}
 }
@@ -489,11 +508,12 @@ func (a *Agent) scanIdleChanges(ctx context.Context) {
 
 func (a *Agent) flushPendingPulls(ctx context.Context) {
 	a.mu.Lock()
-	if len(a.pendingPull) == 0 {
+	if len(a.pendingPull) == 0 && !a.pendingReconcile {
 		a.mu.Unlock()
 		return
 	}
 	a.pendingPull = make(map[string]bool)
+	a.pendingReconcile = false
 	a.mu.Unlock()
 	a.Reconcile(ctx)
 }
