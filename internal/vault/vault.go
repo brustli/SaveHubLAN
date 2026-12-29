@@ -101,6 +101,8 @@ func Open(cfg Config) (*Vault, error) {
 	if err := v.loadOrRebuildRegistry(); err != nil {
 		return nil, err
 	}
+	// Backfill any existing Vault games whose DisplayName was previously just a hex TitleID.
+	_, _ = v.RefreshDisplayNames()
 	return v, nil
 }
 

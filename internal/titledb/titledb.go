@@ -54,8 +54,13 @@ func Load(vaultFilePath string) (*Store, error) {
 	if vaultFilePath != "" {
 		raw, err := os.ReadFile(vaultFilePath)
 		if err == nil {
-			if mergeErr := s.mergeCompactJSON(raw, true); mergeErr != nil {
+			diskCount, mergeErr := s.mergeCompactJSONCount(raw, false)
+			if mergeErr != nil {
 				return nil, fmt.Errorf("parse %s: %w", vaultFilePath, mergeErr)
+			}
+			// Auto-upgrade on-disk titledb.json when embedded table ships new titles.
+			if len(s.entries) > diskCount {
+				_ = s.Save()
 			}
 		} else if os.IsNotExist(err) {
 			if saveErr := s.Save(); saveErr != nil {
@@ -136,6 +141,10 @@ func (s *Store) Search(query string, limit int) []model.TitleInfo {
 			score = 50
 		}
 		if score > 0 {
+			// Slightly prefer titles with a Chinese name so major localized games surface first.
+			if e.CN != "" {
+				score += 5
+			}
 			results = append(results, scored{
 				info:  model.TitleInfo{TitleID: tid, ChineseName: e.CN, EnglishName: e.EN},
 				score: score,
@@ -183,7 +192,7 @@ func (s *Store) MergeBlawarFeeds(cnJSON, enJSON []byte) (int, error) {
 				id = k
 			}
 			norm, err := adapter.NormalizeTitleID(id)
-			if err != nil {
+			if err != nil || !strings.HasSuffix(norm, "000") {
 				continue
 			}
 			name := strings.TrimSpace(item.Name)
@@ -291,7 +300,7 @@ func (s *Store) Save() error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(snapshot, "", "  ")
+	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
@@ -318,15 +327,22 @@ func (s *Store) Save() error {
 }
 
 func (s *Store) mergeCompactJSON(raw []byte, overwrite bool) error {
+	_, err := s.mergeCompactJSONCount(raw, overwrite)
+	return err
+}
+
+func (s *Store) mergeCompactJSONCount(raw []byte, overwrite bool) (int, error) {
 	var parsed map[string]diskEntry
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return err
+		return 0, err
 	}
+	valid := 0
 	for tid, e := range parsed {
 		norm, err := adapter.NormalizeTitleID(tid)
 		if err != nil {
 			continue
 		}
+		valid++
 		cur, exists := s.entries[norm]
 		if !exists || overwrite {
 			if e.CN != "" {
@@ -336,7 +352,16 @@ func (s *Store) mergeCompactJSON(raw []byte, overwrite bool) error {
 				cur.EN = e.EN
 			}
 			s.entries[norm] = cur
+		} else {
+			// Fill any missing language fields without clobbering curated bundled values.
+			if cur.CN == "" && e.CN != "" {
+				cur.CN = e.CN
+			}
+			if cur.EN == "" && e.EN != "" {
+				cur.EN = e.EN
+			}
+			s.entries[norm] = cur
 		}
 	}
-	return nil
+	return valid, nil
 }

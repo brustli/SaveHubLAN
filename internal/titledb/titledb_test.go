@@ -15,8 +15,8 @@ func TestTitleDBBootstrapLookupSearchAndMerge(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("expected titledb.json to be bootstrapped on disk: %v", err)
 	}
-	if store.Count() < 30 {
-		t.Fatalf("expected bundled titledb entries >= 30, got %d", store.Count())
+	if store.Count() < 20000 {
+		t.Fatalf("expected comprehensive bundled titledb entries >= 20000, got %d", store.Count())
 	}
 
 	// Lookup Astral Chain case-insensitively.
@@ -38,9 +38,9 @@ func TestTitleDBBootstrapLookupSearchAndMerge(t *testing.T) {
 		t.Fatalf("expected Astral Chain first for 'astral', got %+v", enHits)
 	}
 
-	// Merge Blawar feed JSON format.
-	cnFeed := []byte(`{"1":{"id":"0100AABBCCDDEE00","name":"测试新游戏"}}`)
-	enFeed := []byte(`{"1":{"id":"0100AABBCCDDEE00","name":"Test New Game"}}`)
+	// Merge Blawar feed JSON format (base game TitleID ending in 000).
+	cnFeed := []byte(`{"1":{"id":"0100AABBCCDDE000","name":"测试新游戏"}}`)
+	enFeed := []byte(`{"1":{"id":"0100AABBCCDDE000","name":"Test New Game"}}`)
 	updated, err := store.MergeBlawarFeeds(cnFeed, enFeed)
 	if err != nil {
 		t.Fatalf("MergeBlawarFeeds failed: %v", err)
@@ -56,7 +56,7 @@ func TestTitleDBBootstrapLookupSearchAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reload failed: %v", err)
 	}
-	got, ok := reloaded.Lookup("0100AABBCCDDEE00")
+	got, ok := reloaded.Lookup("0100AABBCCDDE000")
 	if !ok || got.ChineseName != "测试新游戏" || got.EnglishName != "Test New Game" {
 		t.Fatalf("unexpected reloaded merged entry: %+v (ok=%v)", got, ok)
 	}

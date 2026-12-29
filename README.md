@@ -23,6 +23,7 @@
 ## 核心特性
 
 * **纯 Go 零外部依赖（`CGO_ENABLED=0`）**：一套代码直接交叉编译 Windows 托盘服务端（`savehub-server.exe`）与 SteamOS 后台代理（`savehub-agent`）。
+* **内置 26,600+ 全区 Switch 离线游戏名映射库**：内嵌 [internal/titledb/bundled_titledb.json](internal/titledb/bundled_titledb.json)（合并 CN/HK/US/GB/JP 全区 26,600+ 款基础游戏 + 4,380+ 中文名 + 跨区中文传播 + 精选简中覆写 [internal/titledb/cn_overrides.json](internal/titledb/cn_overrides.json)），服务端启动时自动升级本地字典并回填未命名游戏；可随时通过 `python scripts/update-titledb.py` 或网页「在线更新 TitleDB」同步社区最新游戏。
 * **Android 原生无感同步（`eden-android/` + GitHub Actions 云端构建）**：
   * 零侵入 C++ 核心，通过幂等脚本 [eden-android/apply_savehub.py](eden-android/apply_savehub.py) 仅在 Kotlin 前端生命周期注入同步钩子，完全规避安卓杀后台问题；
   * **进游戏前自动拉取**（`NativeEmulation` 线程，离线/外网 Fail-Open 零阻塞放行）、**退游戏后异步自动上传**、**打开 App 首页自动静默补传离线进度**；
