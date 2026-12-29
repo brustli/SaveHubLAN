@@ -1,10 +1,13 @@
 # SaveHub LAN Windows Firewall Setup Script
 # Allows inbound LAN access on TCP port 8765 (Private network profile by default)
-# Run as Administrator: powershell -ExecutionPolicy Bypass -File .\scripts\setup-firewall.ps1
+# Pass -IncludeTailscale to also allow inbound access strictly from the Tailscale CGNAT mesh (100.64.0.0/10).
+# Run as Administrator: powershell -ExecutionPolicy Bypass -File .\scripts\setup-firewall.ps1 [-IncludeTailscale]
 
 param(
     [int]$Port = 8765,
-    [switch]$IncludePublic
+    [switch]$IncludePublic,
+    [switch]$IncludeTailscale,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,7 +19,9 @@ if (-not $isAdmin) {
     Write-Host "Requesting Administrator privileges to configure Windows Firewall..." -ForegroundColor Yellow
     $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
     if ($IncludePublic) { $argList += " -IncludePublic" }
-    Start-Process powershell -Verb RunAs -ArgumentList $argList
+    if ($IncludeTailscale) { $argList += " -IncludeTailscale" }
+    if ($NoPause) { $argList += " -NoPause" }
+    Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait
     exit 0
 }
 
@@ -41,5 +46,26 @@ New-NetFirewallRule `
     -Description "Allow Android phone and Steam Deck on the local network to access SaveHub LAN." | Out-Null
 
 Write-Host "Firewall rule created: $RuleName (Profile: $($Profiles -join ', '))" -ForegroundColor Green
-Write-Host "Android & Steam Deck on the same Wi-Fi can now reach port $Port." -ForegroundColor Cyan
-Read-Host "Press Enter to close"
+
+if ($IncludeTailscale) {
+    $TsRuleName = "SaveHub LAN Server - Tailscale (TCP $Port)"
+    $ExistingTs = Get-NetFirewallRule -DisplayName $TsRuleName -ErrorAction SilentlyContinue
+    if ($ExistingTs) {
+        Remove-NetFirewallRule -DisplayName $TsRuleName
+    }
+    New-NetFirewallRule `
+        -DisplayName $TsRuleName `
+        -Direction Inbound `
+        -Protocol TCP `
+        -LocalPort $Port `
+        -RemoteAddress "100.64.0.0/10" `
+        -Action Allow `
+        -Profile Any `
+        -Description "Allow encrypted Tailscale peer devices (100.64.0.0/10) to access SaveHub LAN remotely." | Out-Null
+    Write-Host "Firewall rule created: $TsRuleName (RemoteAddress: 100.64.0.0/10, Profile: Any)" -ForegroundColor Green
+}
+
+Write-Host "Android & Steam Deck can now reach port $Port." -ForegroundColor Cyan
+if (-not $NoPause) {
+    Read-Host "Press Enter to close"
+}
