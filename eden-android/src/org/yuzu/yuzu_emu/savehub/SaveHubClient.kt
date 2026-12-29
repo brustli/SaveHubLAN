@@ -13,7 +13,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Proxy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class RemoteGame(
     val platform: String,
@@ -31,7 +33,8 @@ data class HealthSummary(
     val version: String,
     val gameCount: Int,
     val conflictCount: Int,
-    val deckOnline: Boolean
+    val deckOnline: Boolean,
+    val activeUrl: String = ""
 )
 
 data class DownloadInfo(
@@ -73,9 +76,13 @@ object SaveHubClient {
     }
 
     fun healthCheck(baseUrl: String, token: String): HealthSummary {
-        val url = "${baseUrl.trimEnd('/')}/api/health"
+        val cleanUrl = baseUrl.trimEnd('/')
+        val url = "$cleanUrl/api/health"
         val req = Request.Builder().url(url).get().withAuth(token).build()
         fastClient.newCall(req).execute().use { resp ->
+            if (resp.code == 401) {
+                throw IOException("HTTP 401 (auth_token 错误或未填写)")
+            }
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}")
             }
@@ -85,9 +92,63 @@ object SaveHubClient {
                 version = obj.optString("version", ""),
                 gameCount = obj.optInt("game_count", 0),
                 conflictCount = obj.optInt("conflict_count", 0),
-                deckOnline = deck?.optBoolean("online", false) ?: false
+                deckOnline = deck?.optBoolean("online", false) ?: false,
+                activeUrl = cleanUrl
             )
         }
+    }
+
+    /**
+     * Races all configured endpoints (e.g. LAN IP + Tailscale IP) in parallel and returns the
+     * first healthy response immediately with zero timeout penalty for the unreachable route.
+     */
+    fun healthCheckAny(urls: List<String>, token: String): HealthSummary {
+        val clean = urls.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) throw IOException("请先填写 PC 服务端地址")
+        if (clean.size == 1) return healthCheck(clean[0], token)
+
+        val winner = AtomicReference<HealthSummary?>(null)
+        val authErr = AtomicReference<IOException?>(null)
+        val lastErr = AtomicReference<Exception?>(null)
+        val doneOne = CountDownLatch(1)
+        val doneAll = CountDownLatch(clean.size)
+
+        for (candidate in clean) {
+            Thread({
+                try {
+                    val res = healthCheck(candidate, token)
+                    if (winner.compareAndSet(null, res)) {
+                        doneOne.countDown()
+                    }
+                } catch (e: IOException) {
+                    if (e.message?.contains("HTTP 401") == true) {
+                        authErr.compareAndSet(null, e)
+                    }
+                    lastErr.set(e)
+                } catch (e: Exception) {
+                    lastErr.set(e)
+                } finally {
+                    doneAll.countDown()
+                    if (doneAll.count == 0L) {
+                        doneOne.countDown()
+                    }
+                }
+            }, "SaveHubProbe").start()
+        }
+
+        doneOne.await(6, TimeUnit.SECONDS)
+        winner.get()?.let { return it }
+        doneAll.await(2, TimeUnit.SECONDS)
+        winner.get()?.let { return it }
+        authErr.get()?.let { throw it }
+        throw lastErr.get() ?: IOException("所有地址均无法连接")
+    }
+
+    fun resolveReachableUrl(urls: List<String>, token: String): String {
+        val clean = urls.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) throw IOException("请先填写 PC 服务端地址")
+        if (clean.size == 1) return clean[0]
+        return healthCheckAny(clean, token).activeUrl
     }
 
     fun listGames(baseUrl: String, token: String): Map<String, RemoteGame> {

@@ -13,13 +13,15 @@ object SaveHubPrefs {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_AUTO_SYNC_APP_START = "auto_sync_app_start"
     private const val KEY_SERVER_URL = "server_url"
+    private const val KEY_FALLBACK_SERVER_URL = "fallback_server_url"
     private const val KEY_AUTH_TOKEN = "auth_token"
     private const val KEY_DEVICE_NAME = "device_name"
     private const val PREFIX_SYNCED_HASH = "synced_hash_"
     private const val PREFIX_CONFLICT_HASH = "conflict_hash_"
 
-    // Overwritten at build time if a custom default_server_url is passed to apply_savehub.py
+    // Overwritten at build time if custom URLs are passed to apply_savehub.py
     const val DEFAULT_SERVER_URL = "http://192.168.0.101:8765"
+    const val DEFAULT_FALLBACK_SERVER_URL = ""
 
     val statusFlow = MutableStateFlow("")
 
@@ -47,6 +49,23 @@ object SaveHubPrefs {
             prefs().edit().putString(KEY_SERVER_URL, value.trim().trimEnd('/')).apply()
             refreshStatusSummary()
         }
+
+    var fallbackServerUrl: String
+        get() = prefs().getString(KEY_FALLBACK_SERVER_URL, DEFAULT_FALLBACK_SERVER_URL)?.trim()?.trimEnd('/')
+            ?: DEFAULT_FALLBACK_SERVER_URL
+        set(value) {
+            prefs().edit().putString(KEY_FALLBACK_SERVER_URL, value.trim().trimEnd('/')).apply()
+            refreshStatusSummary()
+        }
+
+    fun configuredUrls(): List<String> {
+        val out = ArrayList<String>(2)
+        val primary = serverUrl
+        if (primary.isNotBlank()) out.add(primary)
+        val fallback = fallbackServerUrl
+        if (fallback.isNotBlank() && !out.contains(fallback)) out.add(fallback)
+        return out
+    }
 
     var authToken: String
         get() = prefs().getString(KEY_AUTH_TOKEN, "")?.trim() ?: ""
@@ -82,12 +101,12 @@ object SaveHubPrefs {
     }
 
     fun refreshStatusSummary() {
-        statusFlow.value = if (!enabled) {
-            "已关闭"
-        } else if (serverUrl.isBlank()) {
-            "未配置 PC 服务器地址"
-        } else {
-            "已开启 · $serverUrl"
+        val urls = configuredUrls()
+        statusFlow.value = when {
+            !enabled -> "已关闭"
+            urls.isEmpty() -> "未配置 PC 服务器地址"
+            urls.size >= 2 -> "已开启 · 双地址自动切换"
+            else -> "已开启 · ${urls[0]}"
         }
     }
 }

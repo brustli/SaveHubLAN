@@ -22,7 +22,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Pure-Kotlin Material 3 settings dialog for SaveHub LAN inside Eden's HomeSettings screen.
- * Adapts to landscape phones with a compact 2-column layout so fields and action buttons fit cleanly.
+ * Supports primary (LAN) + fallback (Tailscale) dual-URL automatic parallel probing,
+ * and adapts to landscape phones with a compact 2-column layout.
  */
 object SaveHubSettingsDialog {
     fun show(fragment: Fragment) {
@@ -32,8 +33,8 @@ object SaveHubSettingsDialog {
             ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
         val hPad = ((if (isLandscape) 16 else 20) * density).toInt()
-        val vPad = ((if (isLandscape) 6 else 10) * density).toInt()
-        val gap = ((if (isLandscape) 6 else 10) * density).toInt()
+        val vPad = ((if (isLandscape) 4 else 10) * density).toInt()
+        val gap = ((if (isLandscape) 4 else 10) * density).toInt()
         val colGap = (10 * density).toInt()
 
         val container = LinearLayout(ctx).apply {
@@ -74,20 +75,49 @@ object SaveHubSettingsDialog {
             setText(SaveHubPrefs.serverUrl)
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            if (isLandscape) textSize = 14f
+            if (isLandscape) textSize = 13f
         }
         val urlLayout = TextInputLayout(ctx).apply {
-            hint = "PC 服务端地址 (局域网或 Tailscale IP，例: http://192.168.0.101:8765)"
+            hint = if (isLandscape) "主地址 (局域网 IP)" else "主地址 (家里局域网，例: http://192.168.0.101:8765)"
             setPadding(0, gap, 0, 0)
             addView(urlInput)
         }
-        container.addView(urlLayout)
+
+        val fallbackUrlInput = TextInputEditText(ctx).apply {
+            setText(SaveHubPrefs.fallbackServerUrl)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            if (isLandscape) textSize = 13f
+        }
+        val fallbackUrlLayout = TextInputLayout(ctx).apply {
+            hint = if (isLandscape) "备用地址 (Tailscale，可选)" else "备用地址 (外网 Tailscale，例: http://100.x.y.z:8765)"
+            setPadding(0, gap, 0, 0)
+            addView(fallbackUrlInput)
+        }
+
+        if (isLandscape) {
+            val urlRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            urlLayout.layoutParams =
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = colGap
+                }
+            fallbackUrlLayout.layoutParams =
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            urlRow.addView(urlLayout)
+            urlRow.addView(fallbackUrlLayout)
+            container.addView(urlRow)
+        } else {
+            container.addView(urlLayout)
+            container.addView(fallbackUrlLayout)
+        }
 
         val tokenInput = TextInputEditText(ctx).apply {
             setText(SaveHubPrefs.authToken)
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            if (isLandscape) textSize = 14f
+            if (isLandscape) textSize = 13f
         }
         val tokenLayout = TextInputLayout(ctx).apply {
             hint = "访问令牌 auth_token (免密留空)"
@@ -100,7 +130,7 @@ object SaveHubSettingsDialog {
             setText(SaveHubPrefs.deviceName)
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT
-            if (isLandscape) textSize = 14f
+            if (isLandscape) textSize = 13f
         }
         val deviceLayout = TextInputLayout(ctx).apply {
             hint = "设备标识 (默认 android)"
@@ -127,7 +157,7 @@ object SaveHubSettingsDialog {
         }
 
         val statusText = TextView(ctx).apply {
-            text = "离线游玩 0 阻塞；回家连上 Wi-Fi 或开启 Tailscale 后打开首页即自动同步。"
+            text = "双地址并发自动探测：在家免开 Tailscale 直连局域网，在外开 Tailscale 自动走外网通道。"
             setPadding(0, gap, 0, gap)
             textSize = if (isLandscape) 12f else 13f
         }
@@ -155,25 +185,28 @@ object SaveHubSettingsDialog {
             SaveHubPrefs.enabled = switchEnabled.isChecked
             SaveHubPrefs.autoSyncOnAppStart = switchAutoStart.isChecked
             SaveHubPrefs.serverUrl = urlInput.text?.toString().orEmpty()
+            SaveHubPrefs.fallbackServerUrl = fallbackUrlInput.text?.toString().orEmpty()
             SaveHubPrefs.authToken = tokenInput.text?.toString().orEmpty()
             SaveHubPrefs.deviceName = deviceInput.text?.toString().orEmpty()
         }
 
         btnTest.setOnClickListener {
             applyInputs()
+            val urls = SaveHubPrefs.configuredUrls()
             btnTest.isEnabled = false
-            statusText.text = "正在连接 ${SaveHubPrefs.serverUrl} ..."
+            statusText.text = "正在探测 ${urls.joinToString(" / ")} ..."
             fragment.viewLifecycleOwner.lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
                     runCatching {
-                        SaveHubClient.healthCheck(SaveHubPrefs.serverUrl, SaveHubPrefs.authToken)
+                        SaveHubClient.healthCheckAny(urls, SaveHubPrefs.authToken)
                     }
                 }
                 btnTest.isEnabled = true
                 res.onSuccess { h ->
                     val deckStr = if (h.deckOnline) "Steam Deck 在线" else "Steam Deck 未在线"
+                    val via = h.activeUrl.removePrefix("http://").removePrefix("https://")
                     statusText.text =
-                        "✅ 连接成功 (v${h.version}) · 云端 ${h.gameCount} 款游戏 · 冲突 ${h.conflictCount} 个 · $deckStr"
+                        "✅ 连接成功 [$via] (v${h.version}) · 云端 ${h.gameCount} 款游戏 · 冲突 ${h.conflictCount} 个 · $deckStr"
                 }.onFailure { err ->
                     statusText.text = "❌ 连接失败：${err.message}（请检查网络、Token 与 PC 服务端）"
                 }
@@ -183,7 +216,7 @@ object SaveHubSettingsDialog {
         btnSyncAll.setOnClickListener {
             applyInputs()
             btnSyncAll.isEnabled = false
-            statusText.text = "正在执行全量双向对账..."
+            statusText.text = "正在自动择优线路并执行全量双向对账..."
             fragment.viewLifecycleOwner.lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
                     runCatching { SaveHubSyncManager.syncAllNow() }

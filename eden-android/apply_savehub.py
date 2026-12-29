@@ -24,18 +24,30 @@ def replace_once(content: str, target: str, replacement: str, label: str) -> str
     return content.replace(target, replacement, 1)
 
 
-def copy_kotlin_sources(overlay_root: pathlib.Path, eden_root: pathlib.Path, default_server_url: str) -> None:
+def copy_kotlin_sources(
+    overlay_root: pathlib.Path,
+    eden_root: pathlib.Path,
+    default_server_url: str,
+    default_fallback_url: str,
+) -> None:
     src_dir = overlay_root / "src" / "org" / "yuzu" / "yuzu_emu" / "savehub"
     dst_dir = eden_root / "src" / "android" / "app" / "src" / "main" / "java" / "org" / "yuzu" / "yuzu_emu" / "savehub"
     dst_dir.mkdir(parents=True, exist_ok=True)
     for kt in sorted(src_dir.glob("*.kt")):
         text = kt.read_text(encoding="utf-8")
-        if kt.name == "SaveHubPrefs.kt" and default_server_url:
-            text = re.sub(
-                r'const val DEFAULT_SERVER_URL = "[^"]*"',
-                f'const val DEFAULT_SERVER_URL = "{default_server_url}"',
-                text,
-            )
+        if kt.name == "SaveHubPrefs.kt":
+            if default_server_url:
+                text = re.sub(
+                    r'const val DEFAULT_SERVER_URL = "[^"]*"',
+                    f'const val DEFAULT_SERVER_URL = "{default_server_url}"',
+                    text,
+                )
+            if default_fallback_url:
+                text = re.sub(
+                    r'const val DEFAULT_FALLBACK_SERVER_URL = "[^"]*"',
+                    f'const val DEFAULT_FALLBACK_SERVER_URL = "{default_fallback_url}"',
+                    text,
+                )
         (dst_dir / kt.name).write_text(text, encoding="utf-8")
         print(f"  [copy] {kt.name} -> {dst_dir.relative_to(eden_root)}")
 
@@ -250,7 +262,12 @@ def main() -> int:
     parser.add_argument(
         "--default-server-url",
         default="http://192.168.0.101:8765",
-        help="Default SaveHub PC server URL baked into prefs",
+        help="Default primary LAN SaveHub PC server URL baked into prefs",
+    )
+    parser.add_argument(
+        "--default-fallback-url",
+        default="",
+        help="Optional default fallback (e.g. Tailscale) SaveHub PC server URL baked into prefs",
     )
     parser.add_argument(
         "--coexist",
@@ -266,7 +283,7 @@ def main() -> int:
         return 1
 
     print(f"Applying SaveHub LAN overlay to {eden_root}...")
-    copy_kotlin_sources(overlay_root, eden_root, args.default_server_url)
+    copy_kotlin_sources(overlay_root, eden_root, args.default_server_url, args.default_fallback_url)
     patch_manifest(eden_root)
     patch_strings(eden_root)
     patch_emulation_fragment(eden_root)

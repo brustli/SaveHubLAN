@@ -23,9 +23,14 @@ on:
         default: true
         type: boolean
       default_server_url:
-        description: "内置默认 PC SaveHub 局域网地址（安装后仍可在 App 设置里修改）"
+        description: "内置默认主 PC 局域网地址（安装后可在 App 设置里修改）"
         required: true
         default: "http://192.168.0.101:8765"
+        type: string
+      default_fallback_url:
+        description: "可选内置备用外网地址（如 Tailscale IP，留空则安装后自行填写）"
+        required: false
+        default: ""
         type: string
       publish_release:
         description: "编译完成后同步发布到 GitHub Releases（方便手机浏览器一键下载 APK）"
@@ -82,6 +87,9 @@ jobs:
       - name: Apply SaveHub LAN Kotlin overlay
         run: |
           ARGS="--eden-dir eden --default-server-url ${{ inputs.default_server_url }}"
+          if [ -n "${{ inputs.default_fallback_url }}" ]; then
+            ARGS="${ARGS} --default-fallback-url ${{ inputs.default_fallback_url }}"
+          fi
           if [ "${{ inputs.coexist_package }}" = "true" ]; then
             ARGS="${ARGS} --coexist"
           fi

@@ -25,7 +25,8 @@
 * **纯 Go 零外部依赖（`CGO_ENABLED=0`）**：一套代码直接交叉编译 Windows 托盘服务端（`savehub-server.exe`）与 SteamOS 后台代理（`savehub-agent`）。
 * **Android 原生无感同步（`eden-android/` + GitHub Actions 云端构建）**：
   * 零侵入 C++ 核心，通过幂等脚本 [eden-android/apply_savehub.py](eden-android/apply_savehub.py) 仅在 Kotlin 前端生命周期注入同步钩子，完全规避安卓杀后台问题；
-  * **进游戏前自动拉取**（`NativeEmulation` 线程，离线/外网 2 秒内 Fail-Open 零阻塞放行），**退游戏后异步自动上传**，并在 Eden **设置 → SaveHub LAN 云存档** 提供测试连接与一键全量双向同步；
+  * **进游戏前自动拉取**（`NativeEmulation` 线程，离线/外网 Fail-Open 零阻塞放行）、**退游戏后异步自动上传**、**打开 App 首页自动静默补传离线进度**；
+  * **双地址并发自动切换（局域网 + Tailscale）**：支持同时配置主地址（如 `http://192.168.0.101:8765`）与备用地址（如 Tailscale `http://100.x.y.z:8765`），并发探测择优直连——在家不开 Tailscale（可照常开手机代理）毫秒级走局域网，在外开 Tailscale 自动走外网加密隧道，无需手动切换 IP；
   * 支持独立共存包名 **`Eden SaveHub`**（`dev.eden.eden_emulator.savehub`），与官方 Eden 并存互不覆盖；
   * 内置 [.github/workflows/build-eden-android.yml](.github/workflows/build-eden-android.yml)，云端自动拉取上游 Eden 源码、注入同步模块、使用持久化 Release 密钥签名并发布至 GitHub Releases（已启用 `ccache` / CPM / Gradle 缓存加速）。
 * **实机验证的防坏档与防冲突机制**：
@@ -48,10 +49,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 * `dist\savehub-server.exe`（Windows 系统托盘服务端）
 * `dist\savehub-agent`（Steam Deck `linux/amd64` 代理，并自动同步至 `data\agent-bin\savehub-agent` 供局域网一键安装）
 
-### 2. 放行 Windows 局域网防火墙（仅首次）
+### 2. 放行 Windows 局域网防火墙（仅首次；如需 Tailscale 外网访问请追加 `-IncludeTailscale`）
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-firewall.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-firewall.ps1 -IncludeTailscale
 ```
+> `-IncludeTailscale` 仅额外放行 Tailscale 私有加密网段（`100.64.0.0/10`）访问 TCP `8765`，不会向公共 Wi-Fi 暴露端口；开启外网接入时建议同时在 `config.yaml` 配置强 `auth_token`。
 
 ### 3. 启动 Windows PC 服务端
 双击运行 `dist\savehub-server.exe`（首次运行自动在同级生成 `config.yaml` 与 `data\vault`）。右键右下角系统托盘图标可打开管理页、复制局域网地址、勾选开机自启或直达 Vault 目录。

@@ -56,14 +56,15 @@ object SaveHubSyncManager {
     fun syncBeforeLaunch(game: Game?) {
         emulationActive.set(true)
         if (game == null || !SaveHubPrefs.enabled) return
-        val baseUrl = SaveHubPrefs.serverUrl
-        if (baseUrl.isBlank()) return
+        val urls = SaveHubPrefs.configuredUrls()
+        if (urls.isEmpty()) return
         val titleId = normalizeGameTitleId(game) ?: return
 
         synchronized(syncLock) {
             try {
                 val saveDir = resolveSaveDir(game, titleId) ?: return
                 val token = SaveHubPrefs.authToken
+                val baseUrl = SaveHubClient.resolveReachableUrl(urls, token)
                 val remoteMap = SaveHubClient.listGames(baseUrl, token)
                 val remote = remoteMap[titleId]
 
@@ -141,8 +142,8 @@ object SaveHubSyncManager {
     fun syncAfterExitAsync(game: Game?) {
         emulationActive.set(false)
         if (game == null || !SaveHubPrefs.enabled) return
-        val baseUrl = SaveHubPrefs.serverUrl
-        if (baseUrl.isBlank()) return
+        val urls = SaveHubPrefs.configuredUrls()
+        if (urls.isEmpty()) return
         val titleId = normalizeGameTitleId(game) ?: return
         val saveDir = resolveSaveDir(game, titleId) ?: return
 
@@ -165,6 +166,7 @@ object SaveHubSyncManager {
                         return@synchronized
                     }
                     val token = SaveHubPrefs.authToken
+                    val baseUrl = SaveHubClient.resolveReachableUrl(urls, token)
                     // Respect ignored/archived flags if server is reachable.
                     val remoteMap = runCatching { SaveHubClient.listGames(baseUrl, token) }.getOrNull()
                     val remote = remoteMap?.get(titleId)
@@ -174,7 +176,7 @@ object SaveHubSyncManager {
                     pushDirLocked(baseUrl, token, titleId, saveDir, localHash, lastSynced)
                 } catch (e: Exception) {
                     Log.warning("[SaveHub] Post-exit upload failed for $titleId: ${e.message}")
-                    showToast("SaveHub: 局域网未连接，存档保留在本地（下次连网自动同步）")
+                    showToast("SaveHub: 暂未连上 PC，存档保留在本地（下次连网自动补传）")
                 }
             }
         }
@@ -187,7 +189,7 @@ object SaveHubSyncManager {
      */
     fun syncOnAppForegroundAsync() {
         if (!SaveHubPrefs.enabled || !SaveHubPrefs.autoSyncOnAppStart) return
-        if (SaveHubPrefs.serverUrl.isBlank()) return
+        if (SaveHubPrefs.configuredUrls().isEmpty()) return
         if (emulationActive.get()) return
 
         val now = SystemClock.elapsedRealtime()
@@ -229,11 +231,12 @@ object SaveHubSyncManager {
      * Full bidirectional sync for all local and remote Eden games (callable from Settings dialog).
      */
     fun syncAllNow(): FullSyncSummary {
-        val baseUrl = SaveHubPrefs.serverUrl
-        if (baseUrl.isBlank()) throw IllegalStateException("请先填写 PC 服务端地址")
+        val urls = SaveHubPrefs.configuredUrls()
+        if (urls.isEmpty()) throw IllegalStateException("请先填写 PC 服务端地址")
         val token = SaveHubPrefs.authToken
 
         synchronized(syncLock) {
+            val baseUrl = SaveHubClient.resolveReachableUrl(urls, token)
             val remoteMap = SaveHubClient.listGames(baseUrl, token)
 
             var pulled = 0
