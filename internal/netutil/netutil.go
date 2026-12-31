@@ -124,6 +124,66 @@ func DetectPhysicalLANAddresses(port int) []LANAddress {
 	return results
 }
 
+// IsTailscaleIP reports whether ip falls inside Tailscale's CGNAT mesh range (100.64.0.0/10).
+func IsTailscaleIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+// DetectTailscaleAddresses discovers active Tailscale CGNAT IPv4 endpoints (100.64.0.0/10)
+// so the Web UI can offer one-click remote fallback URL configuration without polluting LAN discovery.
+func DetectTailscaleAddresses(port int) []LANAddress {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var results []LANAddress
+	seen := make(map[string]bool)
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if !IsTailscaleIP(ip) {
+				continue
+			}
+			ipStr := ip.To4().String()
+			if seen[ipStr] {
+				continue
+			}
+			seen[ipStr] = true
+			prio := 100
+			if strings.Contains(strings.ToLower(iface.Name), "tailscale") {
+				prio = 200
+			}
+			results = append(results, LANAddress{
+				Interface: iface.Name,
+				IP:        ipStr,
+				URL:       fmt.Sprintf("http://%s:%d", ipStr, port),
+				Priority:  prio,
+			})
+		}
+	}
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Priority != results[j].Priority {
+			return results[i].Priority > results[j].Priority
+		}
+		return results[i].IP < results[j].IP
+	})
+	return results
+}
+
 func ipPriority(ip4 net.IP, ifaceName string) int {
 	if ip4 == nil {
 		return 0

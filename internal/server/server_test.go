@@ -220,6 +220,118 @@ func TestServerOptionalAuthToken(t *testing.T) {
 	resp2.Body.Close()
 }
 
+func TestServerLiveSettingsPersistenceAndPairingFlow(t *testing.T) {
+	base := t.TempDir()
+	cfgPath := filepath.Join(base, "config.yaml")
+	cfg, err := config.LoadOrCreateServerConfig(cfgPath, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.LocalSync.Mode = "disabled"
+
+	v, err := vault.Open(vault.Config{RootDir: cfg.VaultDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(cfg, v, sse.NewHub(), nil, nil)
+	srv.SetConfigPath(cfgPath)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Update public_lan_url, remote_url, and auth_token via PUT /api/settings.
+	putBody := `{"public_lan_url":"http://192.168.0.101:8765","remote_url":"http://100.78.105.103:8765","auth_token":"sh-TEST1-TEST2-TEST3-TEST4"}`
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/settings", strings.NewReader(putBody))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/settings failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Verify auth_token took effect immediately without restart & persisted to config.yaml.
+	unauthResp, err := http.Get(ts.URL + "/api/games")
+	if err != nil || unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after enabling auth_token live, got %v %v", unauthResp, err)
+	}
+	unauthResp.Body.Close()
+
+	reloaded, err := config.LoadOrCreateServerConfig(cfgPath, base)
+	if err != nil || reloaded.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || reloaded.RemoteURL != "http://100.78.105.103:8765" || reloaded.PublicLANURL != "http://192.168.0.101:8765" {
+		t.Fatalf("settings were not persisted to config.yaml: %+v err=%v", reloaded, err)
+	}
+
+	// 2. Authenticated /api/pairing/info returns QR-ready savehub://pair URI & SHP1 code.
+	infoReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/pairing/info", nil)
+	infoReq.Header.Set("Authorization", "Bearer sh-TEST1-TEST2-TEST3-TEST4")
+	infoResp, err := http.DefaultClient.Do(infoReq)
+	if err != nil || infoResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/pairing/info failed: %v %v", infoResp, err)
+	}
+	var pInfo struct {
+		PairURI      string `json:"pair_uri"`
+		PairCodeText string `json:"pair_code_text"`
+		RemoteURL    string `json:"remote_url"`
+	}
+	_ = json.NewDecoder(infoResp.Body).Decode(&pInfo)
+	infoResp.Body.Close()
+	if !strings.HasPrefix(pInfo.PairURI, "savehub://pair?") || !strings.HasPrefix(pInfo.PairCodeText, "SHP1.") || pInfo.RemoteURL != "http://100.78.105.103:8765" {
+		t.Fatalf("unexpected pairing info: %+v", pInfo)
+	}
+
+	// QR endpoint encodes full pairing URI cleanly via upgraded V7..V9 QR encoder.
+	qrReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/qr.svg?text="+strings.ReplaceAll(pInfo.PairURI, "&", "%26"), nil)
+	qrReq.Header.Set("Authorization", "Bearer sh-TEST1-TEST2-TEST3-TEST4")
+	qrResp, err := http.DefaultClient.Do(qrReq)
+	if err != nil || qrResp.StatusCode != http.StatusOK {
+		t.Fatalf("QR SVG for pairing URI failed: %v %v", qrResp, err)
+	}
+	qrResp.Body.Close()
+
+	// 3. Create 6-digit pairing code and claim it UNAUTHENTICATED (new device bootstrap).
+	createReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/pairing/create", nil)
+	createReq.Header.Set("Authorization", "Bearer sh-TEST1-TEST2-TEST3-TEST4")
+	createResp, err := http.DefaultClient.Do(createReq)
+	if err != nil || createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/pairing/create failed: %v %v", createResp, err)
+	}
+	var created struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	createResp.Body.Close()
+	if len(created.Code) != 6 {
+		t.Fatalf("expected 6-digit code, got %q", created.Code)
+	}
+
+	// Wrong code rejected with 401.
+	badClaim, err := http.Post(ts.URL+"/api/pairing/claim", "application/json", strings.NewReader(`{"code":"000000"}`))
+	if err != nil || badClaim.StatusCode != http.StatusUnauthorized {
+		if created.Code != "000000" {
+			t.Fatalf("expected 401 on wrong pairing code, got %v %v", badClaim, err)
+		}
+	}
+	if badClaim != nil {
+		badClaim.Body.Close()
+	}
+
+	// Correct code (even with space formatting) succeeds WITHOUT Bearer token!
+	formatted := created.Code[:3] + " " + created.Code[3:]
+	goodClaim, err := http.Post(ts.URL+"/api/pairing/claim", "application/json", strings.NewReader(`{"code":"`+formatted+`"}`))
+	if err != nil || goodClaim.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/pairing/claim failed: %v %v", goodClaim, err)
+	}
+	var claimed struct {
+		LANURL    string `json:"lan_url"`
+		RemoteURL string `json:"remote_url"`
+		AuthToken string `json:"auth_token"`
+	}
+	_ = json.NewDecoder(goodClaim.Body).Decode(&claimed)
+	goodClaim.Body.Close()
+	if claimed.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || claimed.RemoteURL != "http://100.78.105.103:8765" || claimed.LANURL != "http://192.168.0.101:8765" {
+		t.Fatalf("unexpected claimed pairing config: %+v", claimed)
+	}
+}
+
 func mustGetJSON(t *testing.T, url string, dst any) {
 	t.Helper()
 	resp, err := http.Get(url)

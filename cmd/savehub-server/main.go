@@ -84,6 +84,7 @@ func main() {
 	}
 
 	srv := server.New(cfg, v, hub, pcWatcher, webFS)
+	srv.SetConfigPath(cfgPath)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

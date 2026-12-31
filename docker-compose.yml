@@ -1,0 +1,28 @@
+# SaveHub LAN - 7x24h NAS / Linux Server / Raspberry Pi Docker Compose
+#
+# Quick start:
+#   docker compose up -d
+# Then open http://<你的NAS或主机局域网IP>:8765 in a browser!
+# All settings (LAN URL, Tailscale remote URL, auth_token) can be configured directly
+# in the Web UI under Settings (⚙) and will persist to ./data/config.yaml.
+
+services:
+  savehub-lan:
+    image: ghcr.io/brustli/savehublan:latest
+    # If building locally instead of pulling from GHCR, uncomment the next line:
+    # build: .
+    container_name: savehub-lan
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+      # Optional: pre-fill your NAS LAN URL so QR codes & Steam Deck install script use your
+      # host IP instead of the Docker bridge IP (can also be set in Web UI -> Settings):
+      # - SAVEHUB_LAN_URL=http://192.168.0.50:8765
+      # Optional: pre-fill your Tailscale / ZeroTier remote URL for away-from-home sync:
+      # - SAVEHUB_REMOTE_URL=http://100.x.y.z:8765
+      # Optional: lock a fixed auth_token via env (leave commented out to edit freely in Web UI):
+      # - SAVEHUB_AUTH_TOKEN=sh-YOUR-STRONG-TOKEN

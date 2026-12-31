@@ -10,19 +10,21 @@ import (
 	"strings"
 )
 
-// ServerConfig holds all configuration for savehub-server.exe.
+// ServerConfig holds all configuration for savehub-server.
 type ServerConfig struct {
-	ListenAddr    string          `json:"listen_addr"`
-	Port          int             `json:"port"`
-	VaultDir      string          `json:"vault_dir"`
-	LogDir        string          `json:"log_dir"`
-	AgentBinDir   string          `json:"agent_bin_dir"`
-	MaxHistory    int             `json:"max_history"`
-	MaxUploadMB   int             `json:"max_upload_mb"`
-	AuthToken     string          `json:"auth_token"`
-	DeviceName    string          `json:"device_name"`
-	MDNS          MDNSConfig      `json:"mdns"`
-	LocalSync     LocalSyncConfig `json:"local_sync"`
+	ListenAddr   string          `json:"listen_addr"`
+	Port         int             `json:"port"`
+	VaultDir     string          `json:"vault_dir"`
+	LogDir       string          `json:"log_dir"`
+	AgentBinDir  string          `json:"agent_bin_dir"`
+	MaxHistory   int             `json:"max_history"`
+	MaxUploadMB  int             `json:"max_upload_mb"`
+	AuthToken    string          `json:"auth_token"`
+	PublicLANURL string          `json:"public_lan_url"`
+	RemoteURL    string          `json:"remote_url"`
+	DeviceName   string          `json:"device_name"`
+	MDNS         MDNSConfig      `json:"mdns"`
+	LocalSync    LocalSyncConfig `json:"local_sync"`
 }
 
 // MDNSConfig controls optional LAN mDNS discovery (savehub.local).
@@ -77,6 +79,7 @@ func LoadOrCreateServerConfig(cfgPath, baseDir string) (ServerConfig, error) {
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			ApplyEnvOverrides(&cfg, baseDir)
 			if writeErr := SaveServerConfigYAML(cfgPath, cfg); writeErr != nil {
 				return cfg, fmt.Errorf("create default config: %w", writeErr)
 			}
@@ -96,11 +99,15 @@ func LoadOrCreateServerConfig(cfgPath, baseDir string) (ServerConfig, error) {
 		}
 	}
 
+	ApplyEnvOverrides(&cfg, baseDir)
+
 	// Normalize relative paths against baseDir.
 	cfg.VaultDir = resolvePath(baseDir, cfg.VaultDir)
 	cfg.LogDir = resolvePath(baseDir, cfg.LogDir)
 	cfg.AgentBinDir = resolvePath(baseDir, cfg.AgentBinDir)
 	cfg.LocalSync.BackupDir = resolvePath(baseDir, cfg.LocalSync.BackupDir)
+	cfg.PublicLANURL = strings.TrimRight(strings.TrimSpace(cfg.PublicLANURL), "/")
+	cfg.RemoteURL = strings.TrimRight(strings.TrimSpace(cfg.RemoteURL), "/")
 	if cfg.Port <= 0 || cfg.Port > 65535 {
 		cfg.Port = 8765
 	}
@@ -144,8 +151,12 @@ func SaveServerConfigYAML(cfgPath string, cfg ServerConfig) error {
 	fmt.Fprintf(&b, "agent_bin_dir: %q\n", filepath.ToSlash(cfg.AgentBinDir))
 	fmt.Fprintf(&b, "max_history: %d\n", cfg.MaxHistory)
 	fmt.Fprintf(&b, "max_upload_mb: %d\n", cfg.MaxUploadMB)
-	b.WriteString("# 可选访问令牌：留空表示局域网免密，填值后启用鉴权（适合未来接 Tailscale/ZeroTier）\n")
+	b.WriteString("# 可选访问令牌：留空表示局域网免密，填值后启用鉴权（适合接 Tailscale/ZeroTier 外网）\n")
 	fmt.Fprintf(&b, "auth_token: %q\n", cfg.AuthToken)
+	b.WriteString("# 可选：显式指定局域网访问地址（Docker 桥接模式或固定 IP 推荐填写，如 http://192.168.0.101:8765）\n")
+	fmt.Fprintf(&b, "public_lan_url: %q\n", strings.TrimRight(strings.TrimSpace(cfg.PublicLANURL), "/"))
+	b.WriteString("# 可选：外网备用地址（如 Tailscale IP: http://100.x.y.z:8765，将自动写入配对二维码与 Deck 安装脚本）\n")
+	fmt.Fprintf(&b, "remote_url: %q\n", strings.TrimRight(strings.TrimSpace(cfg.RemoteURL), "/"))
 	fmt.Fprintf(&b, "device_name: %q\n\n", cfg.DeviceName)
 
 	b.WriteString("mdns:\n")
@@ -164,7 +175,63 @@ func SaveServerConfigYAML(cfgPath string, cfg ServerConfig) error {
 	fmt.Fprintf(&b, "  max_backups: %d\n", cfg.LocalSync.MaxBackups)
 	fmt.Fprintf(&b, "  debounce_sec: %d\n", cfg.LocalSync.DebounceSec)
 
-	return os.WriteFile(cfgPath, []byte(b.String()), 0o644)
+	// Write atomically via temp file + rename so concurrent readers or crashes never see a half-written config.
+	tmpPath := cfgPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, cfgPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(cfgPath, []byte(b.String()), 0o644)
+	}
+	return nil
+}
+
+// ApplyEnvOverrides applies optional SAVEHUB_* environment variables (ideal for Docker/NAS deployments).
+func ApplyEnvOverrides(cfg *ServerConfig, baseDir string) {
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_LISTEN_ADDR")); v != "" {
+		cfg.ListenAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_PORT")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
+			cfg.Port = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_VAULT_DIR")); v != "" {
+		cfg.VaultDir = resolvePath(baseDir, v)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_LOG_DIR")); v != "" {
+		cfg.LogDir = resolvePath(baseDir, v)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_AGENT_BIN_DIR")); v != "" {
+		cfg.AgentBinDir = resolvePath(baseDir, v)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_MAX_HISTORY")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.MaxHistory = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_AUTH_TOKEN")); v != "" {
+		cfg.AuthToken = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_LAN_URL")); v != "" {
+		cfg.PublicLANURL = strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_REMOTE_URL")); v != "" {
+		cfg.RemoteURL = strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_DEVICE_NAME")); v != "" {
+		cfg.DeviceName = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_MDNS_ENABLED")); v != "" {
+		cfg.MDNS.Enabled = parseBool(v, cfg.MDNS.Enabled)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_MDNS_HOSTNAME")); v != "" {
+		cfg.MDNS.Hostname = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_LOCAL_SYNC_MODE")); v != "" {
+		cfg.LocalSync.Mode = strings.ToLower(v)
+	}
 }
 
 func parseSimpleYAML(text string, cfg *ServerConfig) error {
@@ -225,6 +292,10 @@ func parseSimpleYAML(text string, cfg *ServerConfig) error {
 			}
 		case "auth_token":
 			cfg.AuthToken = val
+		case "public_lan_url":
+			cfg.PublicLANURL = strings.TrimRight(strings.TrimSpace(val), "/")
+		case "remote_url":
+			cfg.RemoteURL = strings.TrimRight(strings.TrimSpace(val), "/")
 		case "device_name":
 			cfg.DeviceName = val
 		case "mdns.enabled":

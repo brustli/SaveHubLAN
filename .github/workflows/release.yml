@@ -1,0 +1,163 @@
+name: Release Binaries & Multi-Arch Docker
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "可选发布标签（留空则仅推送 Docker latest 镜像并上传构建产物；填写如 v0.3.0 则同步创建 GitHub Release）"
+        required: false
+        default: ""
+      publish_docker:
+        description: "推送多架构 Docker 镜像到 GHCR (linux/amd64, linux/arm64)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-binaries:
+    name: Build Windows / Linux / Deck Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Run unit & integration tests
+        run: CGO_ENABLED=0 go test -v ./...
+
+      - name: Cross-compile server & Steam Deck agent
+        run: |
+          mkdir -p release_out/win_pkg/data/agent-bin release_out/win_pkg/scripts
+
+          # Windows PC server omits -s -w to minimize unsigned Go Defender false positives
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+            go build -ldflags="-H=windowsgui" -o release_out/win_pkg/savehub-server.exe ./cmd/savehub-server
+
+          # Linux headless servers (x86_64 & ARM64 for NAS/Raspberry Pi)
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags="-s -w" -o release_out/savehub-server-linux-amd64 ./cmd/savehub-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -trimpath -ldflags="-s -w" -o release_out/savehub-server-linux-arm64 ./cmd/savehub-server
+
+          # Steam Deck agent (linux/amd64)
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags="-s -w" -o release_out/savehub-agent-linux-amd64 ./cmd/savehub-agent
+
+          # Package plug-and-play Windows bundle (includes Deck agent + helper scripts)
+          cp release_out/savehub-agent-linux-amd64 release_out/win_pkg/data/agent-bin/savehub-agent
+          cp scripts/setup-firewall.ps1 scripts/backup-vault.ps1 release_out/win_pkg/scripts/
+          cp README.md release_out/win_pkg/README.md
+          (cd release_out/win_pkg && zip -r ../SaveHubLAN-windows-amd64.zip .)
+
+          cd release_out
+          sha256sum SaveHubLAN-windows-amd64.zip savehub-server-linux-amd64 savehub-server-linux-arm64 savehub-agent-linux-amd64 > SHA256SUMS.txt
+          ls -lh SaveHubLAN-windows-amd64.zip savehub-server-linux-* savehub-agent-linux-amd64 SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: savehub-lan-binaries
+          path: |
+            release_out/SaveHubLAN-windows-amd64.zip
+            release_out/savehub-server-linux-amd64
+            release_out/savehub-server-linux-arm64
+            release_out/savehub-agent-linux-amd64
+            release_out/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          IMAGE_LOWER=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          cat > release_notes.md <<EOF
+          ## SaveHub LAN ${TAG}
+
+          ### 下载说明（免编译开箱即用）
+          - **Windows PC 服务端（推荐直接下载）**：\`SaveHubLAN-windows-amd64.zip\` — 解压后双击 \`savehub-server.exe\` 即可运行（已内置 Steam Deck 代理二进制、防火墙脚本与 Vault 备份脚本）。
+          - **Docker / NAS（群晖 / 飞牛 fnOS / 极空间 / 树莓派）**：
+            \`\`\`bash
+            docker pull ${IMAGE_LOWER}:latest
+            \`\`\`
+          - **Linux 独立二进制**：\`savehub-server-linux-amd64\` / \`savehub-server-linux-arm64\`
+          - **Steam Deck 代理**：\`savehub-agent-linux-amd64\`（也可通过服务端网页一键命令自动下发）
+          EOF
+
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release_out/SaveHubLAN-windows-amd64.zip \
+              release_out/savehub-server-linux-amd64 \
+              release_out/savehub-server-linux-arm64 \
+              release_out/savehub-agent-linux-amd64 \
+              release_out/SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$TAG" \
+              release_out/SaveHubLAN-windows-amd64.zip \
+              release_out/savehub-server-linux-amd64 \
+              release_out/savehub-server-linux-arm64 \
+              release_out/savehub-agent-linux-amd64 \
+              release_out/SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "SaveHub LAN ${TAG}" \
+              --notes-file release_notes.md
+          fi
+
+  docker-publish:
+    name: Build & Push Multi-Arch Docker Image
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_docker == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute lowercase image name & tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ inputs.release_tag }},enable=${{ inputs.release_tag != '' }}
+
+      - name: Build and push linux/amd64 + linux/arm64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

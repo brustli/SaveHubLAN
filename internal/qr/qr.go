@@ -6,26 +6,38 @@ import (
 	"strings"
 )
 
-// Pure-Go ISO/IEC 18004 QR Code (Byte mode, Error Correction Level M, Versions 1..6)
-// generating crisp offline SVG for LAN URLs (up to 106 UTF-8 bytes) with zero external dependencies.
+// Pure-Go ISO/IEC 18004 QR Code (Byte mode, Error Correction Level M, Versions 1..9)
+// generating crisp offline SVG for LAN URLs and pairing URIs (up to 180 UTF-8 bytes)
+// with zero external dependencies.
 
 type versionSpec struct {
 	version       int
 	size          int
 	totalCodeword int
 	ecPerBlock    int
-	numBlocks     int
+	g1Blocks      int
+	g1DataCW      int
+	g2Blocks      int
+	g2DataCW      int
 	alignCenters  []int
 }
 
-// Level M specifications for QR versions 1 through 6 (byte capacities: 14, 26, 42, 62, 84, 106).
+func (s *versionSpec) totalDataCW() int {
+	return s.g1Blocks*s.g1DataCW + s.g2Blocks*s.g2DataCW
+}
+
+// Level M specifications for QR versions 1 through 9
+// (byte capacities: 14, 26, 42, 62, 84, 106, 122, 152, 180).
 var specsM = []versionSpec{
-	{1, 21, 26, 10, 1, nil},
-	{2, 25, 44, 16, 1, []int{6, 18}},
-	{3, 29, 70, 26, 1, []int{6, 22}},
-	{4, 33, 100, 18, 2, []int{6, 26}},
-	{5, 37, 134, 24, 2, []int{6, 30}},
-	{6, 41, 172, 16, 4, []int{6, 34}},
+	{1, 21, 26, 10, 1, 16, 0, 0, nil},
+	{2, 25, 44, 16, 1, 28, 0, 0, []int{6, 18}},
+	{3, 29, 70, 26, 1, 44, 0, 0, []int{6, 22}},
+	{4, 33, 100, 18, 2, 32, 0, 0, []int{6, 26}},
+	{5, 37, 134, 24, 2, 43, 0, 0, []int{6, 30}},
+	{6, 41, 172, 16, 4, 27, 0, 0, []int{6, 34}},
+	{7, 45, 196, 18, 4, 31, 0, 0, []int{6, 22, 38}},
+	{8, 49, 242, 22, 2, 38, 2, 39, []int{6, 24, 42}},
+	{9, 53, 292, 22, 3, 36, 2, 37, []int{6, 26, 46}},
 }
 
 // GenerateSVG encodes text into a standard QR Code SVG image.
@@ -63,8 +75,8 @@ func Encode(text string) ([][]bool, error) {
 	var spec *versionSpec
 	for i := range specsM {
 		s := &specsM[i]
-		dataCodewords := s.totalCodeword - s.ecPerBlock*s.numBlocks
-		// Byte mode uses 4 bits mode + 8 bits length + payload + 4 bits terminator.
+		dataCodewords := s.totalDataCW()
+		// Byte mode uses 4 bits mode + 8 bits length + payload (valid for V1..V9).
 		maxBytes := (dataCodewords*8 - 12) / 8
 		if len(payload) <= maxBytes {
 			spec = s
@@ -72,10 +84,10 @@ func Encode(text string) ([][]bool, error) {
 		}
 	}
 	if spec == nil {
-		return nil, fmt.Errorf("qr payload too long (%d bytes; max 106)", len(payload))
+		return nil, fmt.Errorf("qr payload too long (%d bytes; max 180)", len(payload))
 	}
 
-	dataCWCount := spec.totalCodeword - spec.ecPerBlock*spec.numBlocks
+	dataCWCount := spec.totalDataCW()
 	bits := make([]byte, 0, dataCWCount*8)
 	appendBits := func(val, n int) {
 		for i := n - 1; i >= 0; i-- {
@@ -112,26 +124,40 @@ func Encode(text string) ([][]bool, error) {
 		dataCW = append(dataCW, padBytes[idx%2])
 	}
 
-	// Split data into equal blocks (true for all V1..V6 Level M specs!) and compute RS EC.
-	blockDataLen := dataCWCount / spec.numBlocks
-	dataBlocks := make([][]byte, spec.numBlocks)
-	ecBlocks := make([][]byte, spec.numBlocks)
+	// Split data into Group 1 and optional Group 2 RS blocks and compute EC codewords.
+	totalBlocks := spec.g1Blocks + spec.g2Blocks
+	dataBlocks := make([][]byte, 0, totalBlocks)
+	ecBlocks := make([][]byte, 0, totalBlocks)
 	genPoly := rsGeneratorPoly(spec.ecPerBlock)
-	for b := 0; b < spec.numBlocks; b++ {
-		blk := dataCW[b*blockDataLen : (b+1)*blockDataLen]
-		dataBlocks[b] = blk
-		ecBlocks[b] = rsRemainder(blk, genPoly)
+	offset := 0
+	for b := 0; b < spec.g1Blocks; b++ {
+		blk := dataCW[offset : offset+spec.g1DataCW]
+		offset += spec.g1DataCW
+		dataBlocks = append(dataBlocks, blk)
+		ecBlocks = append(ecBlocks, rsRemainder(blk, genPoly))
+	}
+	for b := 0; b < spec.g2Blocks; b++ {
+		blk := dataCW[offset : offset+spec.g2DataCW]
+		offset += spec.g2DataCW
+		dataBlocks = append(dataBlocks, blk)
+		ecBlocks = append(ecBlocks, rsRemainder(blk, genPoly))
 	}
 
-	// Interleave data codewords followed by EC codewords.
+	// Interleave data codewords (handling g2 blocks that are 1 codeword longer than g1) followed by EC codewords.
+	maxDataLen := spec.g1DataCW
+	if spec.g2Blocks > 0 && spec.g2DataCW > maxDataLen {
+		maxDataLen = spec.g2DataCW
+	}
 	finalCW := make([]byte, 0, spec.totalCodeword)
-	for i := 0; i < blockDataLen; i++ {
-		for b := 0; b < spec.numBlocks; b++ {
-			finalCW = append(finalCW, dataBlocks[b][i])
+	for i := 0; i < maxDataLen; i++ {
+		for b := 0; b < totalBlocks; b++ {
+			if i < len(dataBlocks[b]) {
+				finalCW = append(finalCW, dataBlocks[b][i])
+			}
 		}
 	}
 	for i := 0; i < spec.ecPerBlock; i++ {
-		for b := 0; b < spec.numBlocks; b++ {
+		for b := 0; b < totalBlocks; b++ {
 			finalCW = append(finalCW, ecBlocks[b][i])
 		}
 	}
@@ -185,11 +211,14 @@ func Encode(text string) ([][]bool, error) {
 		}
 	}
 
-	// Draw alignment patterns (V2..V6).
+	// Draw alignment patterns (V2..V9). Skip only the 3 corners overlapping finder patterns;
+	// centers on row 6 / col 6 (such as (22,6) and (6,22) in V7..V9) MUST be drawn.
 	if len(spec.alignCenters) > 0 {
+		firstC := spec.alignCenters[0]
+		lastC := spec.alignCenters[len(spec.alignCenters)-1]
 		for _, cy := range spec.alignCenters {
 			for _, cx := range spec.alignCenters {
-				if isFunc[cy][cx] {
+				if (cx == firstC && cy == firstC) || (cx == firstC && cy == lastC) || (cx == lastC && cy == firstC) {
 					continue
 				}
 				for dy := -2; dy <= 2; dy++ {
@@ -209,6 +238,18 @@ func Encode(text string) ([][]bool, error) {
 					}
 				}
 			}
+		}
+	}
+
+	// Write unmasked 18-bit Version Information blocks for V7..V9 (ISO/IEC 18004 Section 7.10).
+	if spec.version >= 7 {
+		vBits := versionInfoBits(spec.version)
+		for i := 0; i < 18; i++ {
+			dark := ((vBits >> i) & 1) != 0
+			// Bottom-left 6x3 block
+			setFunc(i/3, n-11+(i%3), dark)
+			// Top-right 3x6 block
+			setFunc(n-11+(i%3), i/3, dark)
 		}
 	}
 
@@ -341,6 +382,15 @@ func writeFormatBits(grid [][]bool, ecBits, mask int) {
 		grid[n-15+i][8] = bit(i)
 	}
 	grid[n-8][8] = true
+}
+
+// versionInfoBits computes the 18-bit BCH(18,6) Golay version info code for QR versions 7..40.
+func versionInfoBits(version int) int {
+	rem := version
+	for i := 0; i < 12; i++ {
+		rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+	}
+	return (version << 12) | rem
 }
 
 func penaltyScore(grid [][]bool) int {

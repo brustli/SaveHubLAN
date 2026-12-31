@@ -212,37 +212,110 @@
     </div>
   </div>
 
-  <!-- QR Code Modal -->
-  <div id="qrModal" class="modal hidden" role="dialog" aria-modal="true">
+  <!-- QR Code & Device Pairing Modal -->
+  <div id="qrModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
-      <h3>手机扫码直连 SaveHub LAN</h3>
+      <div>
+        <h3>设备配对与扫码直连</h3>
+        <div class="muted small">支持一键扫码配置客户端，或使用 6 位临时配对码免手打令牌</div>
+      </div>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body qr-body">
-      <div class="qr-box">
-        <img id="qrImage" src="/api/qr.svg" alt="LAN QR Code" />
+      <div class="qr-tabs" role="tablist">
+        <button id="tabQrPair" class="qr-tab active" data-qr-mode="pair">📱 客户端扫码配对（推荐）</button>
+        <button id="tabQrWeb" class="qr-tab" data-qr-mode="web">🌐 手机浏览器访问（PWA）</button>
       </div>
-      <div id="qrUrlText" class="mono qr-url"></div>
+
       <div id="qrExtraLinks" class="qr-extra"></div>
-      <p class="muted small">Android 浏览器打开后，点击右上角菜单「添加到主屏幕」即可像原生 App 一样使用。</p>
-      <button id="btnCopyLanUrl" class="btn btn-primary">复制局域网地址</button>
+
+      <div class="qr-pair-layout">
+        <div class="qr-box">
+          <img id="qrImage" src="/api/qr.svg" alt="SaveHub QR Code" />
+        </div>
+
+        <div id="qrPairPanel" class="qr-side-panel">
+          <div id="qrPairSummary" class="pair-summary"></div>
+          <div class="row-gap">
+            <button id="btnCopyPairUri" class="btn btn-primary btn-sm">复制配对串</button>
+            <button id="btnCopyPairText" class="btn btn-secondary btn-sm">复制紧凑配对码 (SHP1)</button>
+          </div>
+
+          <div class="pair-code-box">
+            <div class="row-between">
+              <span class="small"><strong>🔑 6 位临时配对码</strong>（供 Steam Deck / 手机免输长令牌）</span>
+              <span id="pairCodeTimer" class="muted small mono"></span>
+            </div>
+            <div id="pairDigitsDisplay" class="pair-digits mono">------</div>
+            <div class="row-gap">
+              <button id="btnGenSixCode" class="btn btn-primary btn-sm">生成 6 位配对码（5 分钟有效）</button>
+              <button id="btnRevokeSixCode" class="btn btn-secondary btn-sm hidden">立即作废</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="qrWebPanel" class="qr-side-panel hidden">
+          <div id="qrUrlText" class="mono qr-url"></div>
+          <p class="muted small">Android 浏览器扫码打开后，点击右上角菜单「添加到主屏幕」即可作为轻应用管理全平台存档与冲突。</p>
+          <div class="row-gap">
+            <button id="btnCopyLanUrl" class="btn btn-primary">复制局域网地址</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
   <!-- Settings & Tools Modal -->
   <div id="settingsModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
-      <h3>系统状态、Steam Deck 安装与备份工具</h3>
+      <h3>服务端设置、Steam Deck 安装与备份工具</h3>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body settings-body">
       <div class="info-grid" id="settingsStats"></div>
 
       <div class="settings-section">
+        <div class="row-between">
+          <h4>网络地址与安全设置（可视化保存，免手改配置文件）</h4>
+          <span id="cfgPersistBadge" class="badge badge-synced">自动写入 config.yaml</span>
+        </div>
+        <div id="cfgEnvWarning" class="small muted hidden"></div>
+
+        <div class="settings-form-grid">
+          <div class="form-group">
+            <label for="cfgRemoteUrl">外网备用地址（Tailscale / ZeroTier / DDNS，选填）</label>
+            <input id="cfgRemoteUrl" type="url" class="input mono" placeholder="例如：http://100.78.105.103:8765" />
+            <div id="cfgTailscalePills" class="row-gap"></div>
+          </div>
+
+          <div class="form-group">
+            <label for="cfgPublicLanUrl">局域网主地址覆写（Docker 桥接 / NAS 推荐填宿主机 IP，平时留空自动识别）</label>
+            <input id="cfgPublicLanUrl" type="url" class="input mono" placeholder="留空自动识别物理网卡，例如：http://192.168.0.101:8765" />
+            <div id="cfgLanPills" class="row-gap"></div>
+          </div>
+
+          <div class="form-group">
+            <label for="cfgAuthToken">访问令牌 auth_token（开启外网同步强烈建议启用；留空为局域网免密）</label>
+            <div class="input-action-row">
+              <input id="cfgAuthToken" type="password" class="input mono" placeholder="留空免密，或至少 6 位字符" autocomplete="off" />
+              <button id="btnToggleCfgToken" type="button" class="btn btn-secondary btn-sm" title="显示/隐藏令牌">👁</button>
+              <button id="btnGenStrongToken" type="button" class="btn btn-secondary btn-sm">🎲 随机强令牌</button>
+              <button id="btnClearCfgToken" type="button" class="btn btn-secondary btn-sm">清空</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-between">
+          <span class="muted small">保存后立即生效，配对二维码、Steam Deck 一键安装命令与当前浏览器登录态会自动同步更新。</span>
+          <button id="btnSaveServerSettings" class="btn btn-primary btn-sm">💾 保存设置</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
         <h4>Steam Deck 局域网一行安装命令</h4>
-        <p class="muted small">在 Steam Deck 桌面模式打开 Konsole 终端粘贴执行，自动下载 <code>savehub-agent</code> 并注册 <code>systemd --user</code> 开机与游戏模式后台自启：</p>
+        <p class="muted small">在 Steam Deck 桌面模式打开 Konsole 终端粘贴执行，自动下载 <code>savehub-agent</code>、写入主/备双地址与令牌并注册 <code>systemd --user</code> 后台自启：</p>
         <div class="code-copy-box">
-          <code id="deckInstallCmd">curl -sSL ...</code>
+          <code id="deckInstallCmd">curl --noproxy '*' -sSL ...</code>
           <button id="btnCopyDeckCmd" class="btn btn-secondary btn-sm">复制</button>
         </div>
         <div id="deckBinHint" class="small muted"></div>

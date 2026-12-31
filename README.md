@@ -22,7 +22,11 @@
 
 ## 核心特性
 
-* **纯 Go 零外部依赖（`CGO_ENABLED=0`）**：一套代码直接交叉编译 Windows 托盘服务端（`savehub-server.exe`）与 SteamOS 后台代理（`savehub-agent`）。
+* **零命令行可视化配置与设备配对（v0.3+）**：
+  * 网页右上角 **⚙ 设置** 支持直接可视化修改局域网主地址覆写、外网备用地址（一键识别并填入本机 Tailscale IP）与 `auth_token`（支持一键生成随机强令牌），即时生效并原子持久化到 `config.yaml`；
+  * 网页右上角 **二维码** 内置「客户端扫码配对（`savehub://pair` 二维码，内嵌主/备双地址与令牌）+ **6 位限时临时配对码**」双通道，同时保留手机浏览器 PWA 扫码直连；
+  * 支持 **多架构 Docker / NAS 7×24 小时部署**（`ghcr.io/brustli/savehublan:latest`，`linux/amd64` + `linux/arm64`，约 18 MB，内置 Steam Deck 代理二进制），并配齐 GitHub Actions 自动发版（[.github/workflows/release.yml](.github/workflows/release.yml)）。
+* **纯 Go 零外部依赖（`CGO_ENABLED=0`）**：一套代码直接交叉编译 Windows 托盘服务端（`savehub-server.exe`）、Linux 无头服务端与 SteamOS 后台代理（`savehub-agent`）。
 * **内置 26,600+ 全区 Switch 离线游戏名映射库**：内嵌 [internal/titledb/bundled_titledb.json](internal/titledb/bundled_titledb.json)（合并 CN/HK/US/GB/JP 全区 26,600+ 款基础游戏 + 4,380+ 中文名 + 跨区中文传播 + 精选简中覆写 [internal/titledb/cn_overrides.json](internal/titledb/cn_overrides.json)），服务端启动时自动升级本地字典并回填未命名游戏；可随时通过 `python scripts/update-titledb.py` 或网页「在线更新 TitleDB」同步社区最新游戏。
 * **Android 原生无感同步（`eden-android/` + GitHub Actions 云端构建）**：
   * 零侵入 C++ 核心，通过幂等脚本 [eden-android/apply_savehub.py](eden-android/apply_savehub.py) 仅在 Kotlin 前端生命周期注入同步钩子，完全规避安卓杀后台问题；
@@ -46,7 +50,12 @@
 
 ## 快速开始
 
-### 1. 一键编译 PC 服务端与 Steam Deck 代理
+### 1. 获取服务端（任选一种：免编译开箱即用 / Docker NAS / 源码编译）
+* **方式 A：Windows PC 免编译开箱即用（推荐普通玩家）**
+  前往仓库 [Releases](https://github.com/brustli/SaveHubLAN/releases) 下载 `SaveHubLAN-windows-amd64.zip`，解压后双击 `savehub-server.exe` 即可运行。
+* **方式 B：NAS / 软路由 / 树莓派 Docker 7×24 小时部署**
+  直接拉取 `ghcr.io/brustli/savehublan:latest`（或使用根目录 [docker-compose.yml](docker-compose.yml) 执行 `docker compose up -d`），群晖/飞牛 fnOS 图形化步骤见 [docs/DOCKER_NAS_GUIDE.md](docs/DOCKER_NAS_GUIDE.md)。
+* **方式 C：自行源码编译（需 Go 1.22+）**
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ```
@@ -116,9 +125,13 @@ SaveHubLAN/
 │   ├── apply_savehub.py             # 上游 Eden Android 幂等注入脚本
 │   └── src/org/yuzu/yuzu_emu/savehub/  # 原生 Kotlin 同步模块与 Material 3 设置弹窗
 ├── .github/workflows/
-│   └── build-eden-android.yml       # GitHub Actions 云端编译与 Release 发布工作流（含 ccache 内容哈希缓存）
+│   ├── build-eden-android.yml       # GitHub Actions 云端编译 Eden SaveHub APK 工作流（含 ccache 缓存）
+│   └── release.yml                  # 自动构建 Windows/Linux/Deck 发布包与多架构 Docker 镜像
+├── Dockerfile & docker-compose.yml  # 7x24h NAS / Linux / 树莓派容器化部署
 ├── scripts/                         # 编译、防火墙、TitleDB 更新、Vault 备份、Deck ROM 推送脚本
-├── docs/STEAM_DECK_EDEN_GUIDE.md    # Steam Deck 完整配置、新游戏入库与部署指南
+├── docs/
+│   ├── STEAM_DECK_EDEN_GUIDE.md     # Steam Deck 完整配置、新游戏入库与部署指南
+│   └── DOCKER_NAS_GUIDE.md          # NAS（飞牛/群晖/极空间）与 Docker 图形化部署指南
 └── SPEC.md                          # 完整需求与架构规格文档
 ```
 
@@ -127,3 +140,4 @@ SaveHubLAN/
 ## 文档索引
 * 完整需求与架构规格：[SPEC.md](SPEC.md)
 * Steam Deck 完整部署指南：[docs/STEAM_DECK_EDEN_GUIDE.md](docs/STEAM_DECK_EDEN_GUIDE.md)
+* NAS / Docker 7×24 小时部署指南：[docs/DOCKER_NAS_GUIDE.md](docs/DOCKER_NAS_GUIDE.md)

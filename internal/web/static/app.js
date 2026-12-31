@@ -364,6 +364,7 @@
   function closeAllModals() {
     $('modalBackdrop').classList.add('hidden');
     document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
+    stopPairingCountdown();
   }
 
   document.addEventListener('click', (e) => {
@@ -1438,15 +1439,150 @@
     }
   }
 
-  // --- QR & Settings Modals ---
+  // --- QR & Device Pairing Modal ---
+  const pairingState = {
+    mode: 'pair', // 'pair' | 'web'
+    selectedLanUrl: '',
+    info: null,
+    timerId: null,
+  };
+
+  function stopPairingCountdown() {
+    if (pairingState.timerId) {
+      clearInterval(pairingState.timerId);
+      pairingState.timerId = null;
+    }
+  }
+
+  function renderSixDigitState(active) {
+    stopPairingCountdown();
+    const digitsEl = $('pairDigitsDisplay');
+    const timerEl = $('pairCodeTimer');
+    const revokeBtn = $('btnRevokeSixCode');
+
+    if (!active || !active.code) {
+      digitsEl.textContent = '------';
+      timerEl.textContent = '未生成';
+      revokeBtn.classList.add('hidden');
+      return;
+    }
+
+    digitsEl.textContent = active.formatted_code || `${active.code.slice(0, 3)} ${active.code.slice(3)}`;
+    revokeBtn.classList.remove('hidden');
+
+    const expiresAtMs = new Date(active.expires_at).getTime();
+    const tick = () => {
+      const rem = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
+      if (rem <= 0) {
+        stopPairingCountdown();
+        digitsEl.textContent = '------';
+        timerEl.textContent = '已过期，请重新生成';
+        revokeBtn.classList.add('hidden');
+        return;
+      }
+      const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+      const ss = String(rem % 60).padStart(2, '0');
+      timerEl.textContent = `剩余 ${mm}:${ss} · 可用 ${active.remaining_claims ?? 1} 次`;
+    };
+    tick();
+    pairingState.timerId = setInterval(tick, 1000);
+  }
+
+  function renderQRModalView() {
+    const info = pairingState.info;
+    const isPair = pairingState.mode === 'pair';
+    $('tabQrPair').classList.toggle('active', isPair);
+    $('tabQrWeb').classList.toggle('active', !isPair);
+    $('qrPairPanel').classList.toggle('hidden', !isPair);
+    $('qrWebPanel').classList.toggle('hidden', isPair);
+
+    const tok = getAuthToken();
+    const tokParam = tok ? `&token=${encodeURIComponent(tok)}` : '';
+    const lanUrl = (info && info.lan_url) || pairingState.selectedLanUrl || window.location.origin;
+
+    if (isPair && info) {
+      $('qrImage').src = `/api/qr.svg?text=${encodeURIComponent(info.pair_uri)}${tokParam}`;
+      $('qrPairSummary').innerHTML = `
+        <div class="pair-summary-row"><span>局域网主地址</span><span class="mono">${escapeHtml(info.lan_url)}</span></div>
+        <div class="pair-summary-row"><span>外网备用地址</span><span class="mono">${info.remote_url ? escapeHtml(info.remote_url) : '<span class="muted">未配置（可在 ⚙ 设置中一键填入 Tailscale）</span>'}</span></div>
+        <div class="pair-summary-row"><span>访问令牌保护</span><span>${info.has_token ? '🔒 已开启（自动包含在配对码内）' : '🔓 局域网免密模式'}</span></div>
+      `;
+      $('btnCopyPairUri').onclick = () => copyText(info.pair_uri, '已复制配对 URI（savehub://pair...）');
+      $('btnCopyPairText').onclick = () => copyText(info.pair_code_text, '已复制紧凑配对码（SHP1...）');
+      renderSixDigitState(info.active_code);
+    } else {
+      $('qrImage').src = `/api/qr.svg?text=${encodeURIComponent(lanUrl)}${tokParam}`;
+      $('qrUrlText').textContent = lanUrl;
+      $('btnCopyLanUrl').onclick = () => copyText(lanUrl, '已复制局域网地址：' + lanUrl);
+    }
+  }
+
+  async function refreshPairingInfo(lanUrl) {
+    pairingState.selectedLanUrl = lanUrl || '';
+    const q = lanUrl ? `?lan=${encodeURIComponent(lanUrl)}` : '';
+    try {
+      const { resp, data } = await apiFetch(`/api/pairing/info${q}`);
+      if (resp.ok && data) {
+        pairingState.info = data;
+      }
+    } catch {}
+    renderQRModalView();
+  }
+
+  $('tabQrPair').addEventListener('click', () => {
+    pairingState.mode = 'pair';
+    renderQRModalView();
+  });
+  $('tabQrWeb').addEventListener('click', () => {
+    pairingState.mode = 'web';
+    renderQRModalView();
+  });
+
+  $('btnGenSixCode').addEventListener('click', async () => {
+    const btn = $('btnGenSixCode');
+    btn.disabled = true;
+    try {
+      const { resp, data } = await apiFetch('/api/pairing/create', { method: 'POST' });
+      if (!resp.ok) {
+        toast((data && data.error) || '生成配对码失败', 'err');
+        return;
+      }
+      if (pairingState.info) pairingState.info.active_code = data;
+      renderSixDigitState(data);
+      toast(`已生成 6 位临时配对码：${data.formatted_code}（5 分钟内有效）`, 'ok');
+    } catch (err) {
+      toast('生成配对码失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btnRevokeSixCode').addEventListener('click', async () => {
+    try {
+      await apiFetch('/api/pairing/active', { method: 'DELETE' });
+      if (pairingState.info) pairingState.info.active_code = null;
+      renderSixDigitState(null);
+      toast('已作废当前临时配对码', 'ok');
+    } catch (err) {
+      toast('作废失败：' + err.message, 'err');
+    }
+  });
+
   $('btnQR').addEventListener('click', async () => {
     await loadHealth();
     const h = state.health || {};
-    const url = h.primary_lan_url || window.location.origin;
-    setQRUrl(url);
+    const primary = h.primary_lan_url || window.location.origin;
 
     const extra = $('qrExtraLinks');
-    const links = (h.lan_addresses || []).map((a) => ({ label: `${a.interface}: ${a.ip}`, url: a.url }));
+    const links = [];
+    if (h.public_lan_url) {
+      links.push({ label: `指定主地址: ${h.public_lan_url.replace(/^https?:\/\//, '')}`, url: h.public_lan_url });
+    }
+    (h.lan_addresses || []).forEach((a) => {
+      if (!links.some((x) => x.url === a.url)) {
+        links.push({ label: `${a.interface}: ${a.ip}`, url: a.url });
+      }
+    });
     if (h.mdns_enabled && h.mdns_hostname) {
       links.push({ label: `mDNS (${h.mdns_hostname})`, url: `http://${h.mdns_hostname}:${h.port}` });
     }
@@ -1454,20 +1590,16 @@
       <button class="btn btn-secondary btn-sm" data-qr-pick="${escapeHtml(l.url)}">${escapeHtml(l.label)}</button>
     `).join('');
     extra.querySelectorAll('[data-qr-pick]').forEach((b) => {
-      b.addEventListener('click', () => setQRUrl(b.dataset.qrPick));
+      b.addEventListener('click', () => refreshPairingInfo(b.dataset.qrPick));
     });
+
+    pairingState.mode = 'pair';
     openModal('qrModal');
+    await refreshPairingInfo(primary);
   });
 
-  function setQRUrl(url) {
-    const tok = getAuthToken();
-    const tokParam = tok ? `&token=${encodeURIComponent(tok)}` : '';
-    $('qrImage').src = `/api/qr.svg?text=${encodeURIComponent(url)}${tokParam}`;
-    $('qrUrlText').textContent = url;
-    $('btnCopyLanUrl').onclick = () => copyText(url, '已复制局域网地址：' + url);
-  }
-
-  $('btnSettings').addEventListener('click', async () => {
+  // --- Settings Modal ---
+  async function loadAndRenderSettingsModal() {
     await loadHealth();
     const h = state.health || {};
     const pc = h.pc_watcher || {};
@@ -1476,22 +1608,121 @@
     $('settingsStats').innerHTML = `
       <div class="info-tile"><div class="info-tile-label">服务端版本</div><div class="info-tile-val mono">${escapeHtml(h.version || '-')}</div></div>
       <div class="info-tile"><div class="info-tile-label">局域网主地址</div><div class="info-tile-val mono">${escapeHtml(h.primary_lan_url || '-')}</div></div>
+      <div class="info-tile"><div class="info-tile-label">外网备用地址</div><div class="info-tile-val mono">${escapeHtml(h.remote_url || '未配置')}</div></div>
       <div class="info-tile"><div class="info-tile-label">Vault 路径</div><div class="info-tile-val mono">${escapeHtml(h.vault_dir || '-')}</div></div>
       <div class="info-tile"><div class="info-tile-label">PC 本机模式</div><div class="info-tile-val">${escapeHtml(pc.message || '纯云端模式')}</div></div>
       <div class="info-tile"><div class="info-tile-label">Steam Deck 状态</div><div class="info-tile-val">${deck.online ? `在线 (${deck.ago_seconds}s 前)` : '未在线'}</div></div>
-      <div class="info-tile"><div class="info-tile-label">mDNS 发现</div><div class="info-tile-val">${h.mdns_enabled ? escapeHtml(h.mdns_hostname) : '已关闭'}</div></div>
     `;
+
+    try {
+      const { resp, data: cfg } = await apiFetch('/api/settings');
+      if (resp.ok && cfg) {
+        $('cfgRemoteUrl').value = cfg.remote_url || '';
+        $('cfgPublicLanUrl').value = cfg.public_lan_url || '';
+        $('cfgAuthToken').value = cfg.auth_token || '';
+        $('cfgAuthToken').type = 'password';
+        $('cfgPersistBadge').textContent = cfg.config_writable ? '自动写入 config.yaml' : '仅内存生效';
+
+        const envWarn = $('cfgEnvWarning');
+        if (cfg.env_locked && cfg.env_locked.length > 0) {
+          envWarn.textContent = `ℹ️ 检测到环境变量锁定了 ${cfg.env_locked.join(', ')}（重启容器时会以环境变量为准，如需由网页持久化请移除对应环境变量）。`;
+          envWarn.classList.remove('hidden');
+        } else {
+          envWarn.classList.add('hidden');
+        }
+
+        const tsPills = $('cfgTailscalePills');
+        const tsList = cfg.tailscale_addresses || [];
+        tsPills.innerHTML = tsList.map((a) => `
+          <button type="button" class="pill-suggest" data-fill-remote="${escapeHtml(a.url)}">⚡ 检测到本机 Tailscale：${escapeHtml(a.url)}（点此填入）</button>
+        `).join('');
+        tsPills.querySelectorAll('[data-fill-remote]').forEach((b) => {
+          b.addEventListener('click', () => {
+            $('cfgRemoteUrl').value = b.dataset.fillRemote;
+            toast('已填入本机 Tailscale 地址，点击「保存设置」即可生效', 'ok');
+          });
+        });
+
+        const lanPills = $('cfgLanPills');
+        const lanList = cfg.lan_addresses || [];
+        lanPills.innerHTML = lanList.map((a) => `
+          <button type="button" class="pill-suggest" data-fill-lan="${escapeHtml(a.url)}">${escapeHtml(a.interface)}: ${escapeHtml(a.ip)}</button>
+        `).join('') + (cfg.public_lan_url ? `<button type="button" class="pill-suggest" data-fill-lan="">恢复自动识别</button>` : '');
+        lanPills.querySelectorAll('[data-fill-lan]').forEach((b) => {
+          b.addEventListener('click', () => {
+            $('cfgPublicLanUrl').value = b.dataset.fillLan;
+          });
+        });
+      }
+    } catch {}
 
     $('deckInstallCmd').textContent = h.deck_install_cmd || '';
     $('deckBinHint').textContent = h.deck_agent_built
       ? '✅ 已检测到 Linux 版 savehub-agent 二进制，Steam Deck 可直接执行上方命令安装。'
-      : 'ℹ️ 尚未编译 Linux 版 savehub-agent（Milestone 3 完成后运行 scripts/build.ps1 即可生成）。';
+      : 'ℹ️ 尚未编译 Linux 版 savehub-agent（运行 scripts/build.ps1 或使用官方 Docker/Release 包即可内置）。';
     $('tdbStatusText').textContent = `当前已索引 ${h.titledb_count || 0} 款 Switch 游戏（支持离线检索）`;
 
     const tok = getAuthToken();
     $('btnExportAll').href = '/api/backup/export-all' + (tok ? `?token=${encodeURIComponent(tok)}` : '');
+  }
 
+  $('btnSettings').addEventListener('click', async () => {
     openModal('settingsModal');
+    await loadAndRenderSettingsModal();
+  });
+
+  $('btnToggleCfgToken').addEventListener('click', () => {
+    const el = $('cfgAuthToken');
+    el.type = el.type === 'password' ? 'text' : 'password';
+  });
+
+  $('btnGenStrongToken').addEventListener('click', async () => {
+    try {
+      const { resp, data } = await apiFetch('/api/settings/generate-token', { method: 'POST' });
+      if (resp.ok && data && data.token) {
+        $('cfgAuthToken').value = data.token;
+        $('cfgAuthToken').type = 'text';
+        toast('已生成随机强令牌，点击「保存设置」后生效', 'ok');
+      }
+    } catch (err) {
+      toast('生成令牌失败：' + err.message, 'err');
+    }
+  });
+
+  $('btnClearCfgToken').addEventListener('click', () => {
+    $('cfgAuthToken').value = '';
+    toast('已清空令牌框（点击「保存设置」将切回局域网免密模式）', 'warn');
+  });
+
+  $('btnSaveServerSettings').addEventListener('click', async () => {
+    const btn = $('btnSaveServerSettings');
+    btn.disabled = true;
+    try {
+      const payload = {
+        public_lan_url: $('cfgPublicLanUrl').value.trim(),
+        remote_url: $('cfgRemoteUrl').value.trim(),
+        auth_token: $('cfgAuthToken').value.trim(),
+      };
+      const { resp, data } = await apiFetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        toast((data && data.error) || '保存设置失败', 'err');
+        return;
+      }
+      if (data && data.token_changed) {
+        setAuthToken(payload.auth_token);
+        connectSSE();
+      }
+      toast(data && data.persisted ? '设置已保存并写入 config.yaml，立即生效 ✅' : '设置已在内存生效 ✅', 'ok');
+      await loadAndRenderSettingsModal();
+    } catch (err) {
+      toast('保存失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $('btnCopyDeckCmd').addEventListener('click', () => {

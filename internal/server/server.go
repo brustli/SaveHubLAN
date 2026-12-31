@@ -29,7 +29,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const ServerVersion = "0.2.1-m2"
+const ServerVersion = "0.3.0-m4"
 
 // AgentStatus tracks Steam Deck Agent's latest heartbeat report.
 type AgentStatus struct {
@@ -54,7 +54,11 @@ type HealthResponse struct {
 	MDNSHostname     string               `json:"mdns_hostname,omitempty"`
 	VaultDir         string               `json:"vault_dir"`
 	PrimaryLANURL    string               `json:"primary_lan_url"`
+	PublicLANURL     string               `json:"public_lan_url,omitempty"`
+	RemoteURL        string               `json:"remote_url,omitempty"`
 	LANAddresses     []netutil.LANAddress `json:"lan_addresses"`
+	TailscaleAddrs   []netutil.LANAddress `json:"tailscale_addresses,omitempty"`
+	ConfigWritable   bool                 `json:"config_writable"`
 	DeckInstallCmd   string               `json:"deck_install_cmd"`
 	DeckAgentBuilt   bool                 `json:"deck_agent_built"`
 	TitleDBCount     int                  `json:"titledb_count"`
@@ -68,6 +72,7 @@ type HealthResponse struct {
 // Server ties together the Vault, SSE hub, optional PC watcher, REST API, and embedded Web UI.
 type Server struct {
 	cfg     config.ServerConfig
+	cfgPath string
 	vault   *vault.Vault
 	hub     *sse.Hub
 	watcher *watcher.LocalWatcher
@@ -75,8 +80,22 @@ type Server struct {
 
 	mu            sync.RWMutex
 	deckHeartbeat AgentStatus
+	pairing       *pairingSession
 	onConflict    func(game model.GameMeta)
 	onStateChange func()
+}
+
+// SetConfigPath binds the on-disk config.yaml path so Web UI settings updates persist atomically.
+func (s *Server) SetConfigPath(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfgPath = strings.TrimSpace(path)
+}
+
+func (s *Server) snapshotConfig() config.ServerConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 // New constructs the SaveHub HTTP server.
@@ -98,13 +117,18 @@ func (s *Server) SetTrayHooks(onConflict func(model.GameMeta), onStateChange fun
 	s.onStateChange = onStateChange
 }
 
-// PrimaryLANURL returns the best detected physical LAN URL or localhost fallback.
+// PrimaryLANURL returns the explicit public_lan_url override (ideal for Docker bridge mode),
+// or the best detected physical LAN URL, or localhost fallback.
 func (s *Server) PrimaryLANURL() string {
-	addrs := netutil.DetectPhysicalLANAddresses(s.cfg.Port)
+	cfg := s.snapshotConfig()
+	if cfg.PublicLANURL != "" {
+		return cfg.PublicLANURL
+	}
+	addrs := netutil.DetectPhysicalLANAddresses(cfg.Port)
 	if len(addrs) > 0 {
 		return addrs[0].URL
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", s.cfg.Port)
+	return fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
 }
 
 // DeckStatus returns live online/offline status computed from the last Deck heartbeat.
@@ -161,6 +185,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/titledb/refresh", s.handleTitleDBRefresh)
 	mux.HandleFunc("POST /api/agent/heartbeat", s.handleAgentHeartbeat)
 	mux.HandleFunc("GET /api/qr.svg", s.handleQRSVG)
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	mux.HandleFunc("POST /api/settings/generate-token", s.handleGenerateToken)
+	mux.HandleFunc("GET /api/pairing/info", s.handlePairingInfo)
+	mux.HandleFunc("POST /api/pairing/create", s.handleCreatePairingCode)
+	mux.HandleFunc("DELETE /api/pairing/active", s.handleDeletePairingCode)
+	mux.HandleFunc("POST /api/pairing/claim", s.handleClaimPairingCode)
 	mux.Handle("GET /api/events", s.hub)
 
 	// Steam Deck LAN one-line installer routes.
@@ -178,18 +209,20 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.AuthToken == "" {
+		cfg := s.snapshotConfig()
+		if cfg.AuthToken == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Allow static UI assets and manifest to load so the browser can prompt for the token cleanly.
-		if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/downloads/savehub-agent" {
+		// Allow static UI assets, manifest, and the 6-digit pairing claim endpoint (which authenticates via short-lived code).
+		if (!strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/downloads/savehub-agent") ||
+			(r.URL.Path == "/api/pairing/claim" && r.Method == http.MethodPost) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		// Allow /api/health to report auth_enabled=true without leaking sensitive details.
 		if r.URL.Path == "/api/health" && r.Method == http.MethodGet {
-			if !s.hasValidToken(r) {
+			if !s.hasValidToken(r, cfg.AuthToken) {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{
 					"code":         "AUTH_REQUIRED",
 					"error":        "需要访问令牌（auth_token）",
@@ -198,7 +231,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if !s.hasValidToken(r) {
+		if !s.hasValidToken(r, cfg.AuthToken) {
 			writeAPIError(w, http.StatusUnauthorized, "AUTH_REQUIRED", "未授权：请提供有效的 auth_token")
 			return
 		}
@@ -206,8 +239,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) hasValidToken(r *http.Request) bool {
-	want := []byte(s.cfg.AuthToken)
+func (s *Server) hasValidToken(r *http.Request, expectedToken string) bool {
+	want := []byte(expectedToken)
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		got := []byte(strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")))
 		if subtle.ConstantTimeCompare(got, want) == 1 {
@@ -220,7 +253,11 @@ func (s *Server) hasValidToken(r *http.Request) bool {
 		}
 	}
 	if c, err := r.Cookie("savehub_token"); err == nil {
-		if subtle.ConstantTimeCompare([]byte(c.Value), want) == 1 {
+		rawVal := c.Value
+		if unesc, uErr := url.QueryUnescape(rawVal); uErr == nil {
+			rawVal = unesc
+		}
+		if subtle.ConstantTimeCompare([]byte(rawVal), want) == 1 {
 			return true
 		}
 	}
@@ -235,7 +272,9 @@ func corsMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	lanAddrs := netutil.DetectPhysicalLANAddresses(s.cfg.Port)
+	cfg := s.snapshotConfig()
+	lanAddrs := netutil.DetectPhysicalLANAddresses(cfg.Port)
+	tsAddrs := netutil.DetectTailscaleAddresses(cfg.Port)
 	primary := s.PrimaryLANURL()
 
 	games, _ := s.vault.ListGames(true, false)
@@ -253,23 +292,31 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		pcStatus = watcher.Status{Mode: "vault_only", Installed: false, Message: "纯云端存储中心模式"}
 	}
 
-	_, agentErr := os.Stat(filepath.Join(s.cfg.AgentBinDir, "savehub-agent"))
-	installCmd := fmt.Sprintf("curl -sSL %s/install-deck.sh | bash", primary)
-	if s.cfg.AuthToken != "" {
-		installCmd = fmt.Sprintf(`curl -sSL -H "Authorization: Bearer %s" %s/install-deck.sh | bash`, s.cfg.AuthToken, primary)
+	_, agentErr := os.Stat(filepath.Join(cfg.AgentBinDir, "savehub-agent"))
+	installCmd := fmt.Sprintf("curl --noproxy '*' -sSL %s/install-deck.sh | bash", primary)
+	if cfg.AuthToken != "" {
+		installCmd = fmt.Sprintf(`curl --noproxy '*' -sSL -H "Authorization: Bearer %s" %s/install-deck.sh | bash`, cfg.AuthToken, primary)
 	}
+
+	s.mu.RLock()
+	cfgWritable := s.cfgPath != ""
+	s.mu.RUnlock()
 
 	writeJSON(w, http.StatusOK, HealthResponse{
 		Status:         "ok",
 		Version:        ServerVersion,
 		Now:            time.Now().UTC(),
-		Port:           s.cfg.Port,
-		AuthEnabled:    s.cfg.AuthToken != "",
-		MDNSEnabled:    s.cfg.MDNS.Enabled,
-		MDNSHostname:   s.cfg.MDNS.Hostname,
+		Port:           cfg.Port,
+		AuthEnabled:    cfg.AuthToken != "",
+		MDNSEnabled:    cfg.MDNS.Enabled,
+		MDNSHostname:   cfg.MDNS.Hostname,
 		VaultDir:       s.vault.RootDir(),
 		PrimaryLANURL:  primary,
+		PublicLANURL:   cfg.PublicLANURL,
+		RemoteURL:      cfg.RemoteURL,
 		LANAddresses:   lanAddrs,
+		TailscaleAddrs: tsAddrs,
+		ConfigWritable: cfgWritable,
 		DeckInstallCmd: installCmd,
 		DeckAgentBuilt: agentErr == nil,
 		TitleDBCount:   s.vault.TitleDB().Count(),

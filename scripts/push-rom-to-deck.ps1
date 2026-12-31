@@ -49,13 +49,21 @@ $validExts = @(".xci", ".nsp", ".nca", ".nro", ".nso")
 $files = New-Object System.Collections.Generic.List[System.IO.FileInfo]
 
 foreach ($p in $Path) {
-    $resolved = Resolve-Path -Path $p -ErrorAction SilentlyContinue
-    if (-not $resolved) {
+    $resolvedPaths = @()
+    if (Test-Path -LiteralPath $p) {
+        $resolvedPaths = @((Get-Item -LiteralPath $p).FullName)
+    } else {
+        $resolved = Resolve-Path -Path $p -ErrorAction SilentlyContinue
+        if ($resolved) {
+            $resolvedPaths = @($resolved | ForEach-Object { $_.Path })
+        }
+    }
+    if ($resolvedPaths.Count -eq 0) {
         Write-Warning "Path not matched: $p"
         continue
     }
-    foreach ($r in $resolved) {
-        $item = Get-Item -LiteralPath $r.Path
+    foreach ($rp in $resolvedPaths) {
+        $item = Get-Item -LiteralPath $rp
         if ($item.PSIsContainer) {
             Get-ChildItem -LiteralPath $item.FullName -File | ForEach-Object {
                 if ($validExts -contains $_.Extension.ToLowerInvariant()) {
@@ -101,9 +109,10 @@ foreach ($f in $files) {
         Write-Warning "Notice: '$name' looks like a standalone Update/DLC. Consider re-running with -UpdateOrDLC so SRM won't scan it as a duplicate game."
     }
 
-    # Check if already present with identical byte size on Deck
+    # Check if already present with identical byte size on Deck (single-quoted for PowerShell 5.1 + bash safety)
     if (-not $Force) {
-        $remoteSizeRaw = & ssh -o BatchMode=yes -i $KeyPath $target "stat -c %s `"$RemoteDir/$name`" 2>/dev/null || echo -1"
+        $escapedRemotePath = ("$RemoteDir/$name") -replace "'", "'\''"
+        $remoteSizeRaw = & ssh -o BatchMode=yes -i $KeyPath $target "stat -c %s '$escapedRemotePath' 2>/dev/null || echo -1"
         $remoteSize = ($remoteSizeRaw | Out-String).Trim()
         if ($remoteSize -eq "$($f.Length)") {
             Write-Host "[SKIP] Already exists on Deck with identical size ($sizeGB GB): $name" -ForegroundColor Yellow

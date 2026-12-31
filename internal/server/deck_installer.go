@@ -9,12 +9,16 @@ import (
 )
 
 func (s *Server) handleInstallDeckScript(w http.ResponseWriter, r *http.Request) {
+	cfg := s.snapshotConfig()
 	baseURL := s.resolveRequestBaseURL(r)
+	if cfg.PublicLANURL != "" {
+		baseURL = cfg.PublicLANURL
+	}
 	tokenLine := ""
 	curlAuth := ""
-	if s.cfg.AuthToken != "" {
-		tokenLine = fmt.Sprintf("auth_token: %q", s.cfg.AuthToken)
-		curlAuth = fmt.Sprintf(` -H "Authorization: Bearer %s"`, s.cfg.AuthToken)
+	if cfg.AuthToken != "" {
+		tokenLine = fmt.Sprintf("auth_token: %q", cfg.AuthToken)
+		curlAuth = fmt.Sprintf(` -H "Authorization: Bearer %s"`, cfg.AuthToken)
 	} else {
 		tokenLine = `auth_token: ""`
 	}
@@ -35,7 +39,7 @@ echo "    Server: $SERVER_URL"
 mkdir -p "$HOME/.local/bin" "$CONFIG_DIR" "$SERVICE_DIR"
 
 echo "==> Downloading savehub-agent (linux/amd64)..."
-curl -fSL%s "$SERVER_URL/downloads/savehub-agent" -o "$INSTALL_BIN.tmp"
+curl --noproxy '*' -fSL%s "$SERVER_URL/downloads/savehub-agent" -o "$INSTALL_BIN.tmp"
 chmod +x "$INSTALL_BIN.tmp"
 mv -f "$INSTALL_BIN.tmp" "$INSTALL_BIN"
 
@@ -44,7 +48,7 @@ if [ ! -f "$CONFIG_FILE" ]; then
 # SaveHub LAN Steam Deck Agent 配置文件
 server_url: %q
 # 可选备用外网地址（例如 Tailscale IP: "http://100.x.y.z:8765"，在家自动走主地址，出门自动切换）
-fallback_server_url: ""
+fallback_server_url: %q
 %s
 device_name: "steam-deck"
 # 留空自动探测 (~/.local/share/[Ee]den/nand 与 EmuDeck 路径)，也可手动填写
@@ -90,7 +94,7 @@ echo " 查看实时日志: journalctl --user -u savehub-agent -f"
 echo " 可选 SRM 防抢跑包装器用法:"
 echo "   $INSTALL_BIN pre-launch --timeout 5s -- <原启动命令>"
 echo "============================================================"
-`, baseURL, curlAuth, baseURL, tokenLine)
+`, baseURL, curlAuth, baseURL, cfg.RemoteURL, tokenLine)
 
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Content-Disposition", `inline; filename="install-deck.sh"`)
@@ -98,7 +102,8 @@ echo "============================================================"
 }
 
 func (s *Server) handleDownloadDeckAgent(w http.ResponseWriter, r *http.Request) {
-	binPath := filepath.Join(s.cfg.AgentBinDir, "savehub-agent")
+	cfg := s.snapshotConfig()
+	binPath := filepath.Join(cfg.AgentBinDir, "savehub-agent")
 	st, err := os.Stat(binPath)
 	if err != nil || st.IsDir() {
 		writeAPIError(w, http.StatusNotFound, "AGENT_BINARY_MISSING",
@@ -118,5 +123,5 @@ func (s *Server) resolveRequestBaseURL(r *http.Request) string {
 	if primary := s.PrimaryLANURL(); primary != "" {
 		return primary
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", s.cfg.Port)
+	return fmt.Sprintf("http://127.0.0.1:%d", s.snapshotConfig().Port)
 }

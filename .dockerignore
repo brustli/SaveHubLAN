@@ -1,0 +1,16 @@
+.git/
+.github/
+data/
+dist/
+sdtempdata/
+eden-android/
+docs/
+scripts/
+config.yaml
+*.exe
+*.apk
+*.jks
+*.xci
+*.nsp
+*.zip
+*.log
