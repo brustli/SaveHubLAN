@@ -46,8 +46,8 @@ local_sync:
 	}
 
 	// Test public_lan_url / remote_url round-trip & SAVEHUB_* Docker env overrides.
-	reloaded.PublicLANURL = "http://192.168.0.50:8765/"
-	reloaded.RemoteURL = "http://100.78.105.103:8765/"
+	reloaded.PublicLANURL = "http://192.168.1.50:8765/"
+	reloaded.RemoteURL = "http://100.64.10.20:8765/"
 	if err := SaveServerConfigYAML(cfgPath, reloaded); err != nil {
 		t.Fatalf("SaveServerConfigYAML failed: %v", err)
 	}
@@ -55,7 +55,7 @@ local_sync:
 	if err != nil {
 		t.Fatalf("reload2 failed: %v", err)
 	}
-	if reloaded2.PublicLANURL != "http://192.168.0.50:8765" || reloaded2.RemoteURL != "http://100.78.105.103:8765" {
+	if reloaded2.PublicLANURL != "http://192.168.1.50:8765" || reloaded2.RemoteURL != "http://100.64.10.20:8765" {
 		t.Fatalf("unexpected URLs after round-trip: lan=%q remote=%q", reloaded2.PublicLANURL, reloaded2.RemoteURL)
 	}
 

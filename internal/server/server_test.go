@@ -239,7 +239,7 @@ func TestServerLiveSettingsPersistenceAndPairingFlow(t *testing.T) {
 	defer ts.Close()
 
 	// 1. Update public_lan_url, remote_url, and auth_token via PUT /api/settings.
-	putBody := `{"public_lan_url":"http://192.168.0.101:8765","remote_url":"http://100.78.105.103:8765","auth_token":"sh-TEST1-TEST2-TEST3-TEST4"}`
+	putBody := `{"public_lan_url":"http://192.168.0.101:8765","remote_url":"http://100.64.10.20:8765","auth_token":"sh-TEST1-TEST2-TEST3-TEST4"}`
 	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/settings", strings.NewReader(putBody))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -256,7 +256,7 @@ func TestServerLiveSettingsPersistenceAndPairingFlow(t *testing.T) {
 	unauthResp.Body.Close()
 
 	reloaded, err := config.LoadOrCreateServerConfig(cfgPath, base)
-	if err != nil || reloaded.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || reloaded.RemoteURL != "http://100.78.105.103:8765" || reloaded.PublicLANURL != "http://192.168.0.101:8765" {
+	if err != nil || reloaded.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || reloaded.RemoteURL != "http://100.64.10.20:8765" || reloaded.PublicLANURL != "http://192.168.0.101:8765" {
 		t.Fatalf("settings were not persisted to config.yaml: %+v err=%v", reloaded, err)
 	}
 
@@ -274,7 +274,7 @@ func TestServerLiveSettingsPersistenceAndPairingFlow(t *testing.T) {
 	}
 	_ = json.NewDecoder(infoResp.Body).Decode(&pInfo)
 	infoResp.Body.Close()
-	if !strings.HasPrefix(pInfo.PairURI, "savehub://pair?") || !strings.HasPrefix(pInfo.PairCodeText, "SHP1.") || pInfo.RemoteURL != "http://100.78.105.103:8765" {
+	if !strings.HasPrefix(pInfo.PairURI, "savehub://pair?") || !strings.HasPrefix(pInfo.PairCodeText, "SHP1.") || pInfo.RemoteURL != "http://100.64.10.20:8765" {
 		t.Fatalf("unexpected pairing info: %+v", pInfo)
 	}
 
@@ -327,7 +327,7 @@ func TestServerLiveSettingsPersistenceAndPairingFlow(t *testing.T) {
 	}
 	_ = json.NewDecoder(goodClaim.Body).Decode(&claimed)
 	goodClaim.Body.Close()
-	if claimed.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || claimed.RemoteURL != "http://100.78.105.103:8765" || claimed.LANURL != "http://192.168.0.101:8765" {
+	if claimed.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || claimed.RemoteURL != "http://100.64.10.20:8765" || claimed.LANURL != "http://192.168.0.101:8765" {
 		t.Fatalf("unexpected claimed pairing config: %+v", claimed)
 	}
 

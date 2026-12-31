@@ -18,7 +18,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const AgentVersion = "0.4.0-m3"
+const AgentVersion = "0.4.0"
 
 type persistedState struct {
 	Games map[string]string `json:"games"` // TitleID -> last_synced_hash

@@ -17,7 +17,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [string[]]$Path,
 
-    [string]$DeckHost = "192.168.0.107",
+    [string]$DeckHost = "steamdeck.local",
 
     [string]$DeckUser = "deck",
 

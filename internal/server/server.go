@@ -31,7 +31,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const ServerVersion = "0.4.0-m4"
+const ServerVersion = "0.4.0"
 
 // AgentStatus tracks Steam Deck Agent's latest heartbeat report.
 type AgentStatus struct {

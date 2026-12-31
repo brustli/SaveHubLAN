@@ -37,8 +37,8 @@ func TestVPNAndVirtualInterfaceFiltering(t *testing.T) {
 		t.Errorf("expected real LAN IP 192.168.31.88 NOT to be filtered")
 	}
 
-	if !IsTailscaleIP(net.ParseIP("100.78.105.103")) {
-		t.Errorf("expected 100.78.105.103 to be recognized as Tailscale CGNAT IP")
+	if !IsTailscaleIP(net.ParseIP("100.64.10.20")) {
+		t.Errorf("expected 100.64.10.20 to be recognized as Tailscale CGNAT IP")
 	}
 	if IsTailscaleIP(net.ParseIP("100.128.0.1")) || IsTailscaleIP(net.ParseIP("192.168.0.101")) {
 		t.Errorf("expected non-CGNAT IPs not to match Tailscale range")

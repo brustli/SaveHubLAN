@@ -50,12 +50,12 @@ func TestQRHighVersionPairingPayloadsAndVersionBits(t *testing.T) {
 	}{
 		{
 			name:     "V7_pairing_uri",
-			text:     "savehub://pair?lan=http://192.168.0.101:8765&remote=http://100.78.105.103:8765&token=sh-FNAX8-V7QVH-JJGBN-PYNCQ",
+			text:     "savehub://pair?lan=http://192.168.1.100:8765&remote=http://100.64.10.20:8765&token=sh-DEMO1-DEMO2-DEMO3-DEMO4",
 			wantSize: 45,
 		},
 		{
 			name:     "V8_long_domain_pairing",
-			text:     "savehub://pair?lan=http://192.168.100.200:8765&remote=https://savehub-home.example-nas.ts.net:8765&token=sh-FNAX8-V7QVH-JJGBN-PYNCQ&name=nas",
+			text:     "savehub://pair?lan=http://192.168.100.200:8765&remote=https://savehub-home.example-nas.ts.net:8765&token=sh-DEMO1-DEMO2-DEMO3-DEMO4&name=nas",
 			wantSize: 49,
 		},
 		{

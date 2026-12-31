@@ -226,8 +226,8 @@ chmod +x ~/.local/bin/eden-savehub-launch.sh
 `savehub-agent`（`0.4.0+`）支持同时配置局域网主地址与 Tailscale 备用地址（`~/.config/savehub-agent/config.yaml`）：
 
 ```yaml
-server_url: "http://192.168.0.101:8765"
-fallback_server_url: "http://100.78.105.103:8765"
+server_url: "http://192.168.1.100:8765"
+fallback_server_url: "http://100.64.x.y:8765"
 ```
 
 * 在家连自家 Wi-Fi 时：优先直连 `server_url`（局域网毫秒级低延迟）；
