@@ -515,9 +515,28 @@ action_install_tailscale() {
   local tgz_path="$tmp_dir/tailscale_amd64.tgz"
   local downloaded=0
 
+  # Tier 0: Reuse an already-downloaded tailscale_*_amd64.tgz in ~/Downloads if present
+  local cached_tgz
+  cached_tgz=$(ls -t "$HOME"/Downloads/tailscale_*_amd64.tgz 2>/dev/null | head -n1 || true)
+  if [ -n "$cached_tgz" ] && [ -f "$cached_tgz" ]; then
+    if ui_yesno "检测到本地已有 Tailscale 离线包：\n$(basename "$cached_tgz")\n\n是否直接使用此安装包（秒级完成，无需重新下载）？"; then
+      cp -f "$cached_tgz" "$tgz_path"
+      downloaded=1
+    fi
+  fi
+
   # Tier 1: Direct download from pkgs.tailscale.com (no git / github.com required)
-  if download_tailscale_tarball "$tgz_path" ""; then
-    downloaded=1
+  if [ "$downloaded" -eq 0 ]; then
+    local dbus_ref=""
+    if [ "$HAS_KDIALOG" -eq 1 ] && command -v qdbus >/dev/null 2>&1; then
+      dbus_ref=$(kdialog --title "$TITLE" --progressbar "正在直连下载 Tailscale 官方静态包（约 40MB），请稍候..." 0 2>/dev/null || true)
+    fi
+    if download_tailscale_tarball "$tgz_path" ""; then
+      downloaded=1
+    fi
+    if [ -n "$dbus_ref" ]; then
+      qdbus $dbus_ref close >/dev/null 2>&1 || true
+    fi
   fi
 
   # Tier 2/3: China-friendly fallback (LAN proxy or local offline tarball)
