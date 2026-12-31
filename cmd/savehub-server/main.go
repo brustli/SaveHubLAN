@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"savehub/internal/config"
+	"savehub/internal/firewall"
 	"savehub/internal/model"
 	"savehub/internal/netutil"
 	"savehub/internal/server"
@@ -150,10 +151,14 @@ func main() {
 		CanPauseSync:  func() bool { return pcWatcher.Status().Installed },
 		IsSyncPaused:  func() bool { return pcWatcher.IsPaused() },
 		TogglePause:   func() { pcWatcher.SetPaused(!pcWatcher.IsPaused()) },
-		VaultDir:      cfg.VaultDir,
-		LogDir:        cfg.LogDir,
-		ConfigPath:    cfgPath,
-		OnQuit:        shutdown,
+		VaultDir:   cfg.VaultDir,
+		LogDir:     cfg.LogDir,
+		ConfigPath: cfgPath,
+		OnConfigureFirewall: func() error {
+			_, err := firewall.ApplyRules(cfg.Port, true)
+			return err
+		},
+		OnQuit: shutdown,
 	})
 
 	srv.SetTrayHooks(

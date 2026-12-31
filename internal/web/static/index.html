@@ -311,14 +311,31 @@
         </div>
       </div>
 
-      <div class="settings-section">
-        <h4>Steam Deck 局域网一行安装命令</h4>
-        <p class="muted small">在 Steam Deck 桌面模式打开 Konsole 终端粘贴执行，自动下载 <code>savehub-agent</code>、写入主/备双地址与令牌并注册 <code>systemd --user</code> 后台自启：</p>
-        <div class="code-copy-box">
-          <code id="deckInstallCmd">curl --noproxy '*' -sSL ...</code>
-          <button id="btnCopyDeckCmd" class="btn btn-secondary btn-sm">复制</button>
+      <div id="firewallSection" class="settings-section hidden">
+        <div class="row-between">
+          <h4>🛡 Windows 防火墙一键放行（免开 PowerShell）</h4>
+          <div id="firewallBadges" class="row-gap"></div>
         </div>
+        <div class="row-between">
+          <div id="firewallStatusText" class="muted small">正在检测 Windows 防火墙规则...</div>
+          <button id="btnApplyFirewall" class="btn btn-primary btn-sm">🛡 一键放行局域网 + Tailscale</button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="row-between">
+          <h4>🎮 Steam Deck 图形化双击安装工具箱（推荐，零命令行）</h4>
+          <a id="btnDownloadDeckToolbox" href="/downloads/SaveHub-Deck-Toolbox.desktop" class="btn btn-primary btn-sm">⬇ 下载双击安装器 (.desktop)</a>
+        </div>
+        <p class="muted small">在 Steam Deck 桌面浏览器打开本页下载 <code>SaveHub-Deck-Toolbox.desktop</code> 后直接双击运行，内置图形向导支持：① 6 位配对码一键装代理 ② SRM / 免 SRM 防抢跑包装器 ③ 免 Git 持久化开机自启 Tailscale 外网通道安装。</p>
         <div id="deckBinHint" class="small muted"></div>
+        <details class="bound-cloud-details">
+          <summary>💻 极客 / SSH 模式：查看 Konsole 一行终端安装命令</summary>
+          <div class="code-copy-box" style="margin-top:6px;">
+            <code id="deckInstallCmd">curl --noproxy '*' -sSL ...</code>
+            <button id="btnCopyDeckCmd" class="btn btn-secondary btn-sm">复制</button>
+          </div>
+        </details>
       </div>
 
       <div class="settings-section">

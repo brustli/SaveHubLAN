@@ -1,12 +1,16 @@
 package server
 
 import (
+	_ "embed"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+//go:embed deck_toolbox.sh
+var deckToolboxScript []byte
 
 func (s *Server) handleInstallDeckScript(w http.ResponseWriter, r *http.Request) {
 	cfg := s.snapshotConfig()
@@ -113,6 +117,39 @@ func (s *Server) handleDownloadDeckAgent(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="savehub-agent"`)
 	http.ServeFile(w, r, binPath)
+}
+
+// handleDownloadDeckToolboxScript serves the zero-CLI kdialog Steam Deck graphical installer & toolbox.
+// Contains no secrets/tokens so Steam Deck can download it cleanly before pairing with a 6-digit code.
+func (s *Server) handleDownloadDeckToolboxScript(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="savehub-deck-toolbox.sh"`)
+	_, _ = w.Write(deckToolboxScript)
+}
+
+// handleDownloadDeckDesktopLauncher serves a double-clickable SteamOS .desktop file that pulls
+// and runs the graphical kdialog toolbox from this server (zero Konsole typing required).
+func (s *Server) handleDownloadDeckDesktopLauncher(w http.ResponseWriter, r *http.Request) {
+	cfg := s.snapshotConfig()
+	baseURL := s.resolveRequestBaseURL(r)
+	if cfg.PublicLANURL != "" {
+		baseURL = cfg.PublicLANURL
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+
+	desktop := fmt.Sprintf(`[Desktop Entry]
+Type=Application
+Name=SaveHub LAN Steam Deck 工具箱
+Comment=零命令行一键配对 SaveHub 同步代理、SRM 防抢跑与 Tailscale 外网通道
+Icon=network-server
+Terminal=false
+Categories=Utility;Game;
+Exec=bash -c 'if curl --noproxy "*" -fsSL "%s/downloads/savehub-deck-toolbox.sh" -o /tmp/savehub-deck-toolbox.sh; then chmod +x /tmp/savehub-deck-toolbox.sh && exec /tmp/savehub-deck-toolbox.sh "%s"; else kdialog --title "SaveHub LAN" --error "无法连接服务端 %s，请确认 PC/NAS 服务端已启动且在同一局域网。"; fi'
+`, baseURL, baseURL, baseURL)
+
+	w.Header().Set("Content-Type", "application/x-desktop; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="SaveHub-Deck-Toolbox.desktop"`)
+	_, _ = w.Write([]byte(desktop))
 }
 
 func (s *Server) resolveRequestBaseURL(r *http.Request) string {

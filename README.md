@@ -22,9 +22,11 @@
 
 ## 核心特性
 
-* **零命令行可视化配置与设备配对（v0.3+）**：
+* **零命令行可视化配置与设备配对（v0.4+）**：
+  * **Windows 一键放行防火墙**：系统托盘菜单与网页 **⚙ 设置** 内建防火墙状态监测与 UAC 一键放行按钮（同时放行局域网 + Tailscale `100.64.0.0/10` 端口），普通玩家无需打开 PowerShell；
   * 网页右上角 **⚙ 设置** 支持直接可视化修改局域网主地址覆写、外网备用地址（一键识别并填入本机 Tailscale IP）与 `auth_token`（支持一键生成随机强令牌），即时生效并原子持久化到 `config.yaml`；
   * 网页右上角 **二维码** 内置「客户端扫码配对（`savehub://pair` 二维码，内嵌主/备双地址与令牌）+ **6 位限时临时配对码**」双通道，同时保留手机浏览器 PWA 扫码直连；
+  * **Steam Deck 双击图形化工具箱（`SaveHub-Deck-Toolbox.desktop`）**：调用 SteamOS 原生 `kdialog` 图形向导，零终端命令一键完成 **6 位配对码装代理 + SRM/免 SRM 防抢跑包装器 + 免 Git 持久化开机自启 Tailscale 安装（支持直连/局域网代理/离线包三层国内兜底）**；
   * 支持 **多架构 Docker / NAS 7×24 小时部署**（`ghcr.io/brustli/savehublan:latest`，`linux/amd64` + `linux/arm64`，约 18 MB，内置 Steam Deck 代理二进制），并配齐 GitHub Actions 自动发版（[.github/workflows/release.yml](.github/workflows/release.yml)）。
 * **纯 Go 零外部依赖（`CGO_ENABLED=0`）**：一套代码直接交叉编译 Windows 托盘服务端（`savehub-server.exe`）、Linux 无头服务端与 SteamOS 后台代理（`savehub-agent`）。
 * **内置 26,600+ 全区 Switch 离线游戏名映射库**：内嵌 [internal/titledb/bundled_titledb.json](internal/titledb/bundled_titledb.json)（合并 CN/HK/US/GB/JP 全区 26,600+ 款基础游戏 + 4,380+ 中文名 + 跨区中文传播 + 精选简中覆写 [internal/titledb/cn_overrides.json](internal/titledb/cn_overrides.json)），服务端启动时自动升级本地字典并回填未命名游戏；可随时通过 `python scripts/update-titledb.py` 或网页「在线更新 TitleDB」同步社区最新游戏。
@@ -64,21 +66,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 * `dist\savehub-server.exe`（Windows 系统托盘服务端）
 * `dist\savehub-agent`（Steam Deck `linux/amd64` 代理，并自动同步至 `data\agent-bin\savehub-agent` 供局域网一键安装）
 
-### 2. 放行 Windows 局域网防火墙（仅首次；如需 Tailscale 外网访问请追加 `-IncludeTailscale`）
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-firewall.ps1 -IncludeTailscale
-```
-> `-IncludeTailscale` 仅额外放行 Tailscale 私有加密网段（`100.64.0.0/10`）访问 TCP `8765`，不会向公共 Wi-Fi 暴露端口；开启外网接入时建议同时在 `config.yaml` 配置强 `auth_token`。
+### 2. 启动 Windows PC 服务端并一键放行防火墙（零命令行）
+1. 双击运行 `savehub-server.exe`（首次运行自动在同级生成 `config.yaml` 与 `data\vault`），右下角托盘勾选 **「开机自动启动」**；
+2. 点击托盘菜单 **「一键配置 Windows 防火墙」**（或在浏览器打开 `http://127.0.0.1:8765` → **⚙ 设置 → 一键放行局域网 + Tailscale**），系统弹出管理员授权点 **「是」** 即可完成（命令行用户也可继续运行 `.\scripts\setup-firewall.ps1 -IncludeTailscale`）。
 
-### 3. 启动 Windows PC 服务端
-双击运行 `dist\savehub-server.exe`（首次运行自动在同级生成 `config.yaml` 与 `data\vault`）。右键右下角系统托盘图标可打开管理页、复制局域网地址、勾选开机自启或直达 Vault 目录。
-
-### 4. 部署 Steam Deck 后台代理与游戏模式集成
-在 Steam Deck 桌面模式终端执行 PC 网页端「设置」里展示的一键命令（跳过系统代理，确保走内网直连）：
-```bash
-curl --noproxy '*' -sSL http://<PC局域网IP>:8765/install-deck.sh | bash
-```
-完整从零配置 Eden AppImage + Steam ROM Manager + `savehub-agent` 指南见：[docs/STEAM_DECK_EDEN_GUIDE.md](docs/STEAM_DECK_EDEN_GUIDE.md)。
+### 3. 部署 Steam Deck 后台代理（双击图形化工具箱，零命令行）
+在 Steam Deck 桌面模式打开浏览器访问 `http://<PC或NAS局域网IP>:8765` → **⚙ 设置 → ⬇ 下载双击安装器 (.desktop)**，双击运行后按弹窗依次点选即可完成 6 位码配对、防抢跑配置与可选持久化 Tailscale 外网通道安装（也支持 Konsole 执行 `curl --noproxy '*' -sSL http://<PC局域网IP>:8765/install-deck.sh | bash`）。
+完整 Steam Deck 新手教程（含**免 SRM 极简模式**与进阶 SRM 独立封面）见：[docs/STEAM_DECK_EDEN_GUIDE.md](docs/STEAM_DECK_EDEN_GUIDE.md)。
 
 ### 5. 安装或升级 Android 原生同步版（`Eden SaveHub`）
 1. 前往仓库 [Releases](https://github.com/brustli/SaveHubLAN/releases) 下载最新 `Eden-SaveHub-standard-*.apk` 安装到手机（与官方 Eden 共存）；

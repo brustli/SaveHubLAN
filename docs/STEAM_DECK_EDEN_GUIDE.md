@@ -131,18 +131,21 @@ chmod +x ~/Applications/Eden.AppImage
 
 ---
 
-## 第 3 步：一行命令安装 SaveHub LAN 后台代理（`savehub-agent`）
+## 第 3 步：零命令行图形化安装 SaveHub LAN 后台代理（推荐）
 
-### 在 Windows PC 上确认（仅首次）
-1. 运行过一次 `scripts\build.ps1`（确保 `data\agent-bin\savehub-agent` 已生成）。
-2. 运行过一次 `scripts\setup-firewall.ps1` 放行 8765 端口。
-3. 启动 PC 端 `savehub-server.exe`，打开网页右上角 **⚙ 设置**，复制「Steam Deck 局域网一行安装命令」。
+### 方式 A：双击图形化工具箱（推荐，全程点弹窗，零终端命令！）
+1. 在 Steam Deck 桌面模式打开浏览器，访问 `http://<PC或NAS局域网IP>:8765`；
+2. 点击右上角 **⚙ 设置** → 点击 **「⬇ 下载双击安装器 (.desktop)」**，下载 `SaveHub-Deck-Toolbox.desktop`；
+3. 在文件管理器（Dolphin）里**双击 `SaveHub-Deck-Toolbox.desktop`**（弹安全提示点「继续/执行」），弹出 **SaveHub LAN Steam Deck 工具箱**：
+   * 选 **第 1 项「🚀 一键安装 / 升级 SaveHub 后台代理」** → 若服务端开启了令牌保护，只需输入 PC 网页「二维码」里生成的 **6 位临时配对码**，工具箱会自动写入局域网主地址 + 外网备用地址 + 令牌并启用 `systemd --user` 后台自启！
+   * 选 **第 2 项「🛡 配置启动前防抢跑同步」** → 一键生成 `eden-savehub-launch.sh` 并自动对接 SRM（或免 SRM 直接右键加进 Steam）；
+   * 选 **第 3 项「🌐 安装外网同步通道（Tailscale 持久化开机自启）」** → 自动检查 `deck` 密码、**无需 `git` / `github.com`**、支持直连 / 局域网代理 / 本地离线包三层下载，自动写入 `/opt/tailscale` 与 SteamOS 更新保留白名单，并弹窗展示扫码登录二维码！
 
-### 在 Steam Deck 桌面模式执行安装
-打开 **Konsole** 终端粘贴执行（把 IP 换成你 PC 网页里显示的真实局域网 IP）：
+### 方式 B（极客 / SSH 备选）：Konsole 一行终端命令
+在 Steam Deck 桌面模式打开 Konsole 粘贴 PC 网页 ⚙ 设置折叠栏里的安装命令：
 
 ```bash
-curl -sSL http://192.168.0.101:8765/install-deck.sh | bash
+curl --noproxy '*' -sSL http://192.168.0.101:8765/install-deck.sh | bash
 ```
 
 脚本会自动将静态程序装到 `~/.local/bin/savehub-agent`、写入 `~/.config/savehub-agent/config.yaml` 并启用 `systemd --user` 后台服务。**所有文件都在 `/home/deck/` 下，SteamOS 系统升级不会丢失，游戏模式全程静默运行。**

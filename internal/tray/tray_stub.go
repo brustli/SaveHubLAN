@@ -12,10 +12,11 @@ type StateProvider struct {
 	CanPauseSync  func() bool
 	IsSyncPaused  func() bool
 	TogglePause   func()
-	VaultDir      string
-	LogDir        string
-	ConfigPath    string
-	OnQuit        func()
+	VaultDir            string
+	LogDir              string
+	ConfigPath          string
+	OnConfigureFirewall func() error
+	OnQuit              func()
 }
 
 // App is a no-op tray stub on non-Windows OSes.

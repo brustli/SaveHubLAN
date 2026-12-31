@@ -330,6 +330,49 @@ func TestServerLiveSettingsPersistenceAndPairingFlow(t *testing.T) {
 	if claimed.AuthToken != "sh-TEST1-TEST2-TEST3-TEST4" || claimed.RemoteURL != "http://100.78.105.103:8765" || claimed.LANURL != "http://192.168.0.101:8765" {
 		t.Fatalf("unexpected claimed pairing config: %+v", claimed)
 	}
+
+	// 4. Steam Deck graphical toolbox & .desktop launcher are public (no token leak!) even when auth_token is set.
+	tbResp, err := http.Get(ts.URL + "/downloads/savehub-deck-toolbox.sh")
+	if err != nil || tbResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /downloads/savehub-deck-toolbox.sh failed: %v %v", tbResp, err)
+	}
+	tbBytes, _ := io.ReadAll(tbResp.Body)
+	tbResp.Body.Close()
+	if !strings.Contains(string(tbBytes), "action_install_tailscale") || !strings.Contains(string(tbBytes), "kdialog") {
+		t.Fatalf("deck toolbox script missing expected kdialog/tailscale content")
+	}
+
+	deskResp, err := http.Get(ts.URL + "/downloads/SaveHub-Deck-Toolbox.desktop")
+	if err != nil || deskResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /downloads/SaveHub-Deck-Toolbox.desktop failed: %v %v", deskResp, err)
+	}
+	deskBytes, _ := io.ReadAll(deskResp.Body)
+	deskResp.Body.Close()
+	deskStr := string(deskBytes)
+	if !strings.Contains(deskStr, "[Desktop Entry]") || !strings.Contains(deskStr, "http://192.168.0.101:8765") {
+		t.Fatalf("unexpected .desktop content: %s", deskStr)
+	}
+	if strings.Contains(deskStr, "sh-TEST1-TEST2-TEST3-TEST4") {
+		t.Fatalf(".desktop launcher must NEVER embed auth_token secret")
+	}
+
+	// 5. Firewall status endpoint responds cleanly & rejects remote POST apply attempts.
+	fwReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/system/firewall", nil)
+	fwReq.Header.Set("Authorization", "Bearer sh-TEST1-TEST2-TEST3-TEST4")
+	fwResp, err := http.DefaultClient.Do(fwReq)
+	if err != nil || fwResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/system/firewall failed: %v %v", fwResp, err)
+	}
+	fwResp.Body.Close()
+
+	remoteRec := httptest.NewRecorder()
+	remotePost := httptest.NewRequest(http.MethodPost, "/api/system/firewall", strings.NewReader(`{"include_tailscale":true}`))
+	remotePost.Header.Set("Authorization", "Bearer sh-TEST1-TEST2-TEST3-TEST4")
+	remotePost.RemoteAddr = "192.168.0.200:54321"
+	srv.Handler().ServeHTTP(remoteRec, remotePost)
+	if remoteRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 LOCAL_ONLY for non-loopback firewall apply, got %d", remoteRec.Code)
+	}
 }
 
 func mustGetJSON(t *testing.T, url string, dst any) {

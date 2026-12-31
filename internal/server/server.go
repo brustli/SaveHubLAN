@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"savehub/internal/adapter"
 	"savehub/internal/config"
+	"savehub/internal/firewall"
 	"savehub/internal/model"
 	"savehub/internal/netutil"
 	"savehub/internal/qr"
@@ -29,7 +31,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const ServerVersion = "0.3.0-m4"
+const ServerVersion = "0.4.0-m4"
 
 // AgentStatus tracks Steam Deck Agent's latest heartbeat report.
 type AgentStatus struct {
@@ -192,11 +194,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/pairing/create", s.handleCreatePairingCode)
 	mux.HandleFunc("DELETE /api/pairing/active", s.handleDeletePairingCode)
 	mux.HandleFunc("POST /api/pairing/claim", s.handleClaimPairingCode)
+	mux.HandleFunc("GET /api/system/firewall", s.handleGetFirewall)
+	mux.HandleFunc("POST /api/system/firewall", s.handleApplyFirewall)
 	mux.Handle("GET /api/events", s.hub)
 
-	// Steam Deck LAN one-line installer routes.
+	// Steam Deck LAN one-line installer & zero-CLI graphical toolbox routes.
 	mux.HandleFunc("GET /install-deck.sh", s.handleInstallDeckScript)
 	mux.HandleFunc("GET /downloads/savehub-agent", s.handleDownloadDeckAgent)
+	mux.HandleFunc("GET /downloads/savehub-deck-toolbox.sh", s.handleDownloadDeckToolboxScript)
+	mux.HandleFunc("GET /downloads/SaveHub-Deck-Toolbox.desktop", s.handleDownloadDeckDesktopLauncher)
 
 	// Embedded mobile-first PWA Web UI.
 	if s.webFS != nil {
@@ -736,6 +742,42 @@ func (s *Server) handleQRSVG(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(svg))
+}
+
+func (s *Server) handleGetFirewall(w http.ResponseWriter, r *http.Request) {
+	cfg := s.snapshotConfig()
+	writeJSON(w, http.StatusOK, firewall.CheckStatus(cfg.Port))
+}
+
+func (s *Server) handleApplyFirewall(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeAPIError(w, http.StatusForbidden, "LOCAL_ONLY", "出于安全限制，一键配置 Windows 防火墙仅允许在 PC 本机浏览器 (127.0.0.1) 或系统托盘触发")
+		return
+	}
+	var body struct {
+		IncludeTailscale *bool `json:"include_tailscale"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	includeTS := true
+	if body.IncludeTailscale != nil {
+		includeTS = *body.IncludeTailscale
+	}
+	cfg := s.snapshotConfig()
+	st, err := firewall.ApplyRules(cfg.Port, includeTS)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "FIREWALL_APPLY_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) handleUploadSideEffects(res model.UploadResult, sourceDevice string) {

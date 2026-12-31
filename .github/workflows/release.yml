@@ -56,13 +56,14 @@ jobs:
 
           # Package plug-and-play Windows bundle (includes Deck agent + helper scripts)
           cp release_out/savehub-agent-linux-amd64 release_out/win_pkg/data/agent-bin/savehub-agent
+          cp internal/server/deck_toolbox.sh release_out/savehub-deck-toolbox.sh
           cp scripts/setup-firewall.ps1 scripts/backup-vault.ps1 release_out/win_pkg/scripts/
           cp README.md release_out/win_pkg/README.md
           (cd release_out/win_pkg && zip -r ../SaveHubLAN-windows-amd64.zip .)
 
           cd release_out
-          sha256sum SaveHubLAN-windows-amd64.zip savehub-server-linux-amd64 savehub-server-linux-arm64 savehub-agent-linux-amd64 > SHA256SUMS.txt
-          ls -lh SaveHubLAN-windows-amd64.zip savehub-server-linux-* savehub-agent-linux-amd64 SHA256SUMS.txt
+          sha256sum SaveHubLAN-windows-amd64.zip savehub-server-linux-amd64 savehub-server-linux-arm64 savehub-agent-linux-amd64 savehub-deck-toolbox.sh > SHA256SUMS.txt
+          ls -lh SaveHubLAN-windows-amd64.zip savehub-server-linux-* savehub-agent-linux-amd64 savehub-deck-toolbox.sh SHA256SUMS.txt
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -73,6 +74,7 @@ jobs:
             release_out/savehub-server-linux-amd64
             release_out/savehub-server-linux-arm64
             release_out/savehub-agent-linux-amd64
+            release_out/savehub-deck-toolbox.sh
             release_out/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -95,7 +97,8 @@ jobs:
             docker pull ${IMAGE_LOWER}:latest
             \`\`\`
           - **Linux 独立二进制**：\`savehub-server-linux-amd64\` / \`savehub-server-linux-arm64\`
-          - **Steam Deck 代理**：\`savehub-agent-linux-amd64\`（也可通过服务端网页一键命令自动下发）
+          - **Steam Deck 图形化工具箱（零命令行）**：\`savehub-deck-toolbox.sh\`（更推荐直接从 PC/NAS 网页 ⚙ 设置一键下载 \`SaveHub-Deck-Toolbox.desktop\` 双击运行）
+          - **Steam Deck 代理**：\`savehub-agent-linux-amd64\`（也可通过服务端自动下发）
           EOF
 
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
@@ -104,6 +107,7 @@ jobs:
               release_out/savehub-server-linux-amd64 \
               release_out/savehub-server-linux-arm64 \
               release_out/savehub-agent-linux-amd64 \
+              release_out/savehub-deck-toolbox.sh \
               release_out/SHA256SUMS.txt \
               --repo "${GITHUB_REPOSITORY}" --clobber
           else
@@ -112,6 +116,7 @@ jobs:
               release_out/savehub-server-linux-amd64 \
               release_out/savehub-server-linux-arm64 \
               release_out/savehub-agent-linux-amd64 \
+              release_out/savehub-deck-toolbox.sh \
               release_out/SHA256SUMS.txt \
               --repo "${GITHUB_REPOSITORY}" \
               --title "SaveHub LAN ${TAG}" \

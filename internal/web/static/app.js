@@ -1664,7 +1664,52 @@
 
     const tok = getAuthToken();
     $('btnExportAll').href = '/api/backup/export-all' + (tok ? `?token=${encodeURIComponent(tok)}` : '');
+
+    // Load Windows Firewall status (auto-hidden cleanly on Docker/Linux servers)
+    try {
+      const { resp: fwResp, data: fw } = await apiFetch('/api/system/firewall');
+      if (fwResp.ok && fw && fw.supported) {
+        $('firewallSection').classList.remove('hidden');
+        renderFirewallStatus(fw);
+      } else {
+        $('firewallSection').classList.add('hidden');
+      }
+    } catch {
+      $('firewallSection').classList.add('hidden');
+    }
   }
+
+  function renderFirewallStatus(fw) {
+    $('firewallStatusText').textContent = fw.message || '';
+    $('firewallBadges').innerHTML = `
+      <span class="badge ${fw.lan_allowed ? 'badge-synced' : 'badge-conflict'}">局域网 ${fw.port}: ${fw.lan_allowed ? '已放行' : '未放行'}</span>
+      <span class="badge ${fw.tailscale_allowed ? 'badge-synced' : 'badge-dev-other'}">Tailscale: ${fw.tailscale_allowed ? '已放行' : '未放行'}</span>
+    `;
+  }
+
+  $('btnApplyFirewall').addEventListener('click', async () => {
+    const btn = $('btnApplyFirewall');
+    btn.disabled = true;
+    btn.textContent = '请在系统弹窗点「是」...';
+    try {
+      const { resp, data } = await apiFetch('/api/system/firewall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ include_tailscale: true }),
+      });
+      if (!resp.ok) {
+        toast((data && data.error) || '防火墙配置失败', 'err');
+      } else {
+        renderFirewallStatus(data);
+        toast('Windows 防火墙规则已配置完成 ✅', 'ok');
+      }
+    } catch (err) {
+      toast('防火墙配置失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🛡 一键放行局域网 + Tailscale';
+    }
+  });
 
   $('btnSettings').addEventListener('click', async () => {
     openModal('settingsModal');

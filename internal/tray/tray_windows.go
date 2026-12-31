@@ -56,6 +56,7 @@ const (
 	cmdOpenLogs   = 1004
 	cmdToggleSync = 1005
 	cmdAutoStart  = 1006
+	cmdFirewall   = 1007
 	cmdQuit       = 1099
 )
 
@@ -149,10 +150,11 @@ type StateProvider struct {
 	CanPauseSync func() bool
 	IsSyncPaused func() bool
 	TogglePause  func()
-	VaultDir     string
-	LogDir       string
-	ConfigPath   string
-	OnQuit       func()
+	VaultDir            string
+	LogDir              string
+	ConfigPath          string
+	OnConfigureFirewall func() error
+	OnQuit              func()
 }
 
 // App manages the pure-Go Win32 system tray icon and popup menu.
@@ -397,6 +399,10 @@ func (a *App) showPopupMenu() {
 		appendItem(mfString, cmdToggleSync, label)
 	}
 
+	if a.provider.OnConfigureFirewall != nil {
+		appendItem(mfString, cmdFirewall, "一键配置 Windows 防火墙 (局域网 + Tailscale)")
+	}
+
 	autoFlags := uintptr(mfString)
 	if IsAutoStartEnabled() {
 		autoFlags |= mfChecked
@@ -439,6 +445,16 @@ func (a *App) handleCommand(id uintptr) {
 		if a.provider.TogglePause != nil {
 			a.provider.TogglePause()
 			a.modifyIcon()
+		}
+	case cmdFirewall:
+		if a.provider.OnConfigureFirewall != nil {
+			go func() {
+				if err := a.provider.OnConfigureFirewall(); err != nil {
+					a.NotifyBalloon("SaveHub LAN 防火墙配置", err.Error(), true)
+				} else {
+					a.NotifyBalloon("SaveHub LAN", "已成功放行 Windows 局域网与 Tailscale 防火墙端口！", false)
+				}
+			}()
 		}
 	case cmdAutoStart:
 		exePath, err := os.Executable()
