@@ -3,8 +3,10 @@
 这份指南面向**全新未装模拟器、还没传游戏**的 Steam Deck，按顺序一步步带你完成：
 1. 提前准备好需要传到 Steam Deck 的文件，以及如何从 Windows PC 高速传到 Steam Deck；
 2. 下载安装 **Eden Linux AppImage**，配置 `prod.keys`、固件、游戏本体与更新/DLC、手柄与画面优化；
-3. 安装 **EmuDeck + Steam ROM Manager (SRM)**，把每个 Switch 游戏变成带封面的独立 Steam 卡片，以后全程留在**游戏模式**直接开玩；
-4. 一行局域网命令安装并启用 **`savehub-agent`**，打通三端自动同步（含可选防抢跑启动参数）。
+3. **选择你喜欢的启动方式**（二选一，**均完全支持 SaveHub 自动云存档同步**）：
+   * **极简模式（免装 EmuDeck / 免 SRM，新手最省事）**：桌面模式直接双击 `Eden.AppImage` 开玩，或右键一次「添加到 Steam」就能在游戏模式打开 Eden 选游戏玩；
+   * **进阶美化模式（可选 EmuDeck + Steam ROM Manager）**：把每个 Switch 游戏变成带高清封面的独立 Steam 卡片，留在游戏模式单卡直启；
+4. 一行局域网命令安装并启用 **`savehub-agent`**，打通三端自动同步（含可选防抢跑启动包装器）。
 
 ---
 
@@ -90,7 +92,16 @@ chmod +x ~/Applications/Eden.AppImage
 
 ---
 
-## 第 2 步：安装 EmuDeck + Steam ROM Manager（嵌入游戏模式原生直启）
+## 第 2 步：选择游戏启动方式（免 SRM 极简模式 vs 进阶 SRM 独立封面）
+
+> **核心说明**：SaveHub 后台代理监控的是 Eden 进程与本地存档目录，**完全不依赖 EmuDeck 或 Steam ROM Manager（SRM）**。无论你选择哪种启动方式，三端自动同步均 100% 正常工作！
+
+### 方案 A：免 SRM 极简模式（新手推荐，30 秒搞定）
+如果你不想折腾 EmuDeck、SRM 解析器或给 ROM 改英文名配封面：
+* **桌面直开**：直接在桌面模式双击 `~/Applications/Eden.AppImage` 启动玩游戏，关闭 Eden 后 3 秒内自动上传存档；
+* **1 次右键进游戏模式（最省心）**：在 Dolphin 文件管理器里**右键** `~/Applications/Eden.AppImage`（如已装第 4 步防抢跑脚本则右键 `~/.local/bin/eden-savehub-launch.sh`）→ 选择 **「添加到 Steam（Add to Steam）」**。切回**游戏模式 → 非 Steam 游戏**就能直接打开 Eden 选游戏玩，退出同样自动同步！
+
+### 方案 B（进阶可选）：安装 EmuDeck + Steam ROM Manager（每款游戏独立封面卡片）
 
 1. 在 Steam Deck 桌面浏览器访问 https://www.emudeck.com ，点击 **Download** 下载 `EmuDeck.desktop` 到桌面，双击运行。
 2. 安装向导选项建议：

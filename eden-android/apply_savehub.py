@@ -52,19 +52,109 @@ def copy_kotlin_sources(
         print(f"  [copy] {kt.name} -> {dst_dir.relative_to(eden_root)}")
 
 
+def patch_gradle_dependencies(eden_root: pathlib.Path) -> None:
+    gradle = eden_root / "src" / "android" / "app" / "build.gradle.kts"
+    text = gradle.read_text(encoding="utf-8")
+    dep = '    implementation("com.journeyapps:zxing-android-embedded:4.3.0")'
+    if dep in text:
+        print("  [skip] build.gradle.kts already has zxing-android-embedded")
+        return
+    text = replace_once(
+        text,
+        '    implementation("com.squareup.okhttp3:okhttp:4.12.0")',
+        '    implementation("com.squareup.okhttp3:okhttp:4.12.0")\n' + dep,
+        "build.gradle.kts zxing-android-embedded dependency",
+    )
+    gradle.write_text(text, encoding="utf-8")
+
+
+def patch_proguard(eden_root: pathlib.Path) -> None:
+    pg = eden_root / "src" / "android" / "app" / "proguard-rules.pro"
+    if not pg.exists():
+        print("  [skip] proguard-rules.pro not found")
+        return
+    text = pg.read_text(encoding="utf-8")
+    if "com.journeyapps.barcodescanner" in text:
+        print("  [skip] proguard-rules.pro already has ZXing keep rules")
+        return
+    rules = (
+        "\n# SaveHub LAN offline QR scanner (zxing-android-embedded)\n"
+        "-keep class com.google.zxing.** { *; }\n"
+        "-keep class com.journeyapps.barcodescanner.** { *; }\n"
+        "-dontwarn com.google.zxing.**\n"
+        "-dontwarn com.journeyapps.barcodescanner.**\n"
+    )
+    pg.write_text(text.rstrip() + "\n" + rules, encoding="utf-8")
+    print("  [ok]   added ZXing keep rules to proguard-rules.pro")
+
+
 def patch_manifest(eden_root: pathlib.Path) -> None:
     manifest = eden_root / "src" / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
     text = manifest.read_text(encoding="utf-8")
-    if 'android:usesCleartextTraffic="true"' in text:
+
+    # 1. Optional camera feature + permission (required="false" preserves camera-less handheld compatibility)
+    if 'android.permission.CAMERA' not in text:
+        text = replace_once(
+            text,
+            '    <uses-permission android:name="android.permission.INTERNET" />',
+            '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+            '    <uses-permission android:name="android.permission.CAMERA" />\n'
+            '    <uses-permission android:name="android.permission.INTERNET" />',
+            "AndroidManifest.xml CAMERA permission",
+        )
+    else:
+        print("  [skip] AndroidManifest.xml already declares CAMERA permission")
+
+    # 2. Allow LAN HTTP traffic (192.168.x.x / 100.x.y.z)
+    if 'android:usesCleartextTraffic="true"' not in text:
+        text = replace_once(
+            text,
+            'android:name="org.yuzu.yuzu_emu.YuzuApplication"',
+            'android:name="org.yuzu.yuzu_emu.YuzuApplication"\n        android:usesCleartextTraffic="true"',
+            "AndroidManifest.xml usesCleartextTraffic",
+        )
+    else:
         print("  [skip] AndroidManifest.xml already enables usesCleartextTraffic")
-        return
-    updated = replace_once(
-        text,
-        'android:name="org.yuzu.yuzu_emu.YuzuApplication"',
-        'android:name="org.yuzu.yuzu_emu.YuzuApplication"\n        android:usesCleartextTraffic="true"',
-        "AndroidManifest.xml usesCleartextTraffic",
-    )
-    manifest.write_text(updated, encoding="utf-8")
+
+    # 3. Deep link savehub://pair on MainActivity so system camera can also launch pairing
+    if 'android:scheme="savehub"' not in text:
+        text = replace_once(
+            text,
+            '                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />\n'
+            '            </intent-filter>\n'
+            '        </activity>',
+            '                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />\n'
+            '            </intent-filter>\n'
+            '            <intent-filter>\n'
+            '                <action android:name="android.intent.action.VIEW" />\n'
+            '                <category android:name="android.intent.category.DEFAULT" />\n'
+            '                <category android:name="android.intent.category.BROWSABLE" />\n'
+            '                <data android:scheme="savehub" android:host="pair" />\n'
+            '            </intent-filter>\n'
+            '        </activity>',
+            "AndroidManifest.xml savehub://pair deep link",
+        )
+    else:
+        print("  [skip] AndroidManifest.xml already has savehub://pair intent-filter")
+
+    # 4. Explicit CaptureActivity declaration for compileSdk 36 manifest merger & fullSensor orientation
+    if 'com.journeyapps.barcodescanner.CaptureActivity' not in text:
+        text = replace_once(
+            text,
+            '    </application>',
+            '        <activity\n'
+            '            android:name="com.journeyapps.barcodescanner.CaptureActivity"\n'
+            '            android:screenOrientation="fullSensor"\n'
+            '            android:stateNotNeeded="true"\n'
+            '            android:theme="@style/zxing_CaptureTheme"\n'
+            '            tools:replace="screenOrientation" />\n\n'
+            '    </application>',
+            "AndroidManifest.xml ZXing CaptureActivity",
+        )
+    else:
+        print("  [skip] AndroidManifest.xml already declares ZXing CaptureActivity")
+
+    manifest.write_text(text, encoding="utf-8")
 
 
 def patch_strings(eden_root: pathlib.Path) -> None:
@@ -213,13 +303,50 @@ def patch_main_activity(eden_root: pathlib.Path) -> None:
         / "MainActivity.kt"
     )
     text = ma.read_text(encoding="utf-8")
-    anchor = "        super.onResume()\n        applyFullscreenPreference()"
-    replacement = (
+
+    # 1. Bind offline QR scanner launcher & handle cold-start savehub://pair deep link in onCreate
+    create_anchor = "        setInsets()\n        applyFullscreenPreference()"
+    create_rep = (
+        "        setInsets()\n"
+        "        applyFullscreenPreference()\n"
+        "        org.yuzu.yuzu_emu.savehub.SaveHubPairing.bindScanner(this) { options ->\n"
+        "            saveHubQrScanner.launch(options)\n"
+        "        }\n"
+        "        org.yuzu.yuzu_emu.savehub.SaveHubPairing.handlePairingIntent(this, intent)"
+    )
+    text = replace_once(text, create_anchor, create_rep, "MainActivity onCreate SaveHub pairing bind")
+
+    # 2. Foreground auto-sync on app open/resume
+    resume_anchor = "        super.onResume()\n        applyFullscreenPreference()"
+    resume_rep = (
         "        super.onResume()\n"
         "        applyFullscreenPreference()\n"
         "        org.yuzu.yuzu_emu.savehub.SaveHubSyncManager.syncOnAppForegroundAsync()"
     )
-    text = replace_once(text, anchor, replacement, "MainActivity onResume foreground auto-sync")
+    text = replace_once(text, resume_anchor, resume_rep, "MainActivity onResume foreground auto-sync")
+
+    # 3. Register ScanContract launcher & handle warm-start savehub://pair deep link via onNewIntent
+    if "val saveHubQrScanner = registerForActivityResult" not in text:
+        end_idx = text.rfind("}")
+        if end_idx < 0:
+            raise RuntimeError("Missing closing brace in MainActivity.kt")
+        addition = (
+            "\n    val saveHubQrScanner = registerForActivityResult(\n"
+            "        com.journeyapps.barcodescanner.ScanContract()\n"
+            "    ) { result ->\n"
+            "        org.yuzu.yuzu_emu.savehub.SaveHubPairing.onQrScanResult(result.contents)\n"
+            "    }\n\n"
+            "    override fun onNewIntent(intent: Intent) {\n"
+            "        super.onNewIntent(intent)\n"
+            "        setIntent(intent)\n"
+            "        org.yuzu.yuzu_emu.savehub.SaveHubPairing.handlePairingIntent(this, intent)\n"
+            "    }\n"
+        )
+        text = text[:end_idx] + addition + text[end_idx:]
+        print("  [ok]   patched: MainActivity saveHubQrScanner + onNewIntent")
+    else:
+        print("  [skip] already patched: MainActivity saveHubQrScanner + onNewIntent")
+
     ma.write_text(text, encoding="utf-8")
 
 
@@ -284,6 +411,8 @@ def main() -> int:
 
     print(f"Applying SaveHub LAN overlay to {eden_root}...")
     copy_kotlin_sources(overlay_root, eden_root, args.default_server_url, args.default_fallback_url)
+    patch_gradle_dependencies(eden_root)
+    patch_proguard(eden_root)
     patch_manifest(eden_root)
     patch_strings(eden_root)
     patch_emulation_fragment(eden_root)

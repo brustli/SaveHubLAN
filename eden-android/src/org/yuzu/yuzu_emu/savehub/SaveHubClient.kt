@@ -8,6 +8,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -149,6 +150,66 @@ object SaveHubClient {
         if (clean.isEmpty()) throw IOException("请先填写 PC 服务端地址")
         if (clean.size == 1) return clean[0]
         return healthCheckAny(clean, token).activeUrl
+    }
+
+    /**
+     * Exchanges a 6-digit temporary pairing code (POST /api/pairing/claim, no auth_token required)
+     * for full LAN URL, optional remote fallback URL, and auth_token.
+     */
+    fun claimPairingCode(urls: List<String>, rawCode: String): PairingConfig {
+        val digits = rawCode.filter { it.isDigit() }
+        if (digits.length != 6) {
+            throw IOException("请输入 6 位数字配对码")
+        }
+        val clean = urls.map { SaveHubPairing.normalizeUrl(it) }.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) {
+            throw IOException("使用 6 位数字配对码需先填写服务端地址（或直接扫码/粘贴 SHP1 配对串）")
+        }
+
+        val jsonBody = JSONObject().put("code", digits).toString()
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        var lastErr: Exception? = null
+
+        for (baseUrl in clean) {
+            val req = Request.Builder()
+                .url("$baseUrl/api/pairing/claim")
+                .post(jsonBody.toRequestBody(mediaType))
+                .build()
+            try {
+                fastClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val obj = JSONObject(raw)
+                        val lan = SaveHubPairing.normalizeUrl(obj.optString("lan_url", baseUrl))
+                        val remote = SaveHubPairing.normalizeUrl(obj.optString("remote_url", ""))
+                        val tok = obj.optString("auth_token", "").trim()
+                        val name = obj.optString("device_name", "").trim()
+                        return PairingConfig(
+                            lanUrl = lan.ifBlank { baseUrl },
+                            remoteUrl = remote,
+                            authToken = tok,
+                            serverName = name
+                        )
+                    }
+                    val serverMsg = runCatching { JSONObject(raw).optString("error", "") }.getOrDefault("")
+                    val errText = when (resp.code) {
+                        401 -> serverMsg.ifBlank { "配对码不正确，请核对服务端屏幕数字" }
+                        404 -> serverMsg.ifBlank { "当前无有效配对码或已过期，请先在服务端点生成" }
+                        429 -> serverMsg.ifBlank { "连续输错次数过多，配对码已作废，请在服务端重新生成" }
+                        else -> serverMsg.ifBlank { "HTTP ${resp.code}" }
+                    }
+                    // Server was reachable and rejected the code; stop trying fallback URLs.
+                    throw IOException(errText)
+                }
+            } catch (e: IOException) {
+                lastErr = e
+                val msg = e.message.orEmpty()
+                if (msg.contains("配对码") || msg.contains("HTTP 4")) {
+                    throw e
+                }
+            }
+        }
+        throw lastErr ?: IOException("无法连接服务端，请检查地址与局域网/Tailscale 网络")
     }
 
     fun listGames(baseUrl: String, token: String): Map<String, RemoteGame> {

@@ -31,6 +31,7 @@
 * **Android 原生无感同步（`eden-android/` + GitHub Actions 云端构建）**：
   * 零侵入 C++ 核心，通过幂等脚本 [eden-android/apply_savehub.py](eden-android/apply_savehub.py) 仅在 Kotlin 前端生命周期注入同步钩子，完全规避安卓杀后台问题；
   * **进游戏前自动拉取**（`NativeEmulation` 线程，离线/外网 Fail-Open 零阻塞放行）、**退游戏后异步自动上传**、**打开 App 首页自动静默补传离线进度**；
+  * **零手打一键配对（扫码 / 6 位配对码 / 深链）**：内置纯离线二维码扫描（不依赖 Google Play 服务，适配国内全系安卓机）、**6 位限时配对码**（适配无摄像头安卓掌机如 Odin/Retroid）、`SHP1` 配对串粘贴及系统相机 `savehub://pair` 深链唤起，扫一下 PC/NAS 网页二维码自动填完主地址、外网备用地址与访问令牌并即时测通；
   * **双地址并发自动切换（局域网 + Tailscale）**：支持同时配置主地址（如 `http://192.168.0.101:8765`）与备用地址（如 Tailscale `http://100.x.y.z:8765`），并发探测择优直连——在家不开 Tailscale（可照常开手机代理）毫秒级走局域网，在外开 Tailscale 自动走外网加密隧道，无需手动切换 IP；
   * 支持独立共存包名 **`Eden SaveHub`**（`dev.eden.eden_emulator.savehub`），与官方 Eden 并存互不覆盖；
   * 内置 [.github/workflows/build-eden-android.yml](.github/workflows/build-eden-android.yml)，云端自动拉取上游 Eden 源码、注入同步模块、使用持久化 Release 密钥签名并发布至 GitHub Releases（已启用 `ccache` / CPM / Gradle 缓存加速）。
@@ -81,7 +82,7 @@ curl --noproxy '*' -sSL http://<PC局域网IP>:8765/install-deck.sh | bash
 
 ### 5. 安装或升级 Android 原生同步版（`Eden SaveHub`）
 1. 前往仓库 [Releases](https://github.com/brustli/SaveHubLAN/releases) 下载最新 `Eden-SaveHub-standard-*.apk` 安装到手机（与官方 Eden 共存）；
-2. 打开 **`Eden SaveHub`** → **设置 → SaveHub LAN 云存档** → 确认 PC 局域网地址 → 点击 **「测试连接」** 与 **「立即全量同步」**，之后进出游戏即全程自动同步；
+2. 打开 **`Eden SaveHub`** → **设置 → SaveHub LAN 云存档** → 点击顶部 **「📷 扫码一键配对」** 扫描 PC/NAS 网页右上角二维码（无摄像头掌机可点 **「🔑 6 位码 / 粘贴配对」**），1 秒自动填完主/备双地址与令牌并自动测试连通，再点 **「立即全量同步」**，之后进出游戏即全程自动同步；
 3. **未来跟随上游 Eden 升级**：进入仓库 **Actions → `Build Eden Android (SaveHub Edition)` → `Run workflow`**，选择构建风味（`standard` / `legacy` / `optimized`）即可云端自动构建并发布新 Release，手机直接覆盖安装并完整保留本地数据（需预先在仓库 Secrets 配置持久化签名密钥 `EDEN_KEYSTORE_B64`、`EDEN_KEYSTORE_PASS`、`EDEN_KEY_ALIAS`）。
 
 ### 6. 日常运维：Vault 异地定时备份 & Steam Deck 一键传新游戏
