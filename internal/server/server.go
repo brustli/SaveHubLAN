@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,18 +30,23 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const ServerVersion = "0.4.0"
+const ServerVersion = "0.4.1"
 
 // AgentStatus tracks Steam Deck Agent's latest heartbeat report.
 type AgentStatus struct {
-	Online      bool      `json:"online"`
-	DeviceName  string    `json:"device_name,omitempty"`
-	Hostname    string    `json:"hostname,omitempty"`
-	EdenRunning bool      `json:"eden_running"`
-	SaveRoot    string    `json:"save_root,omitempty"`
-	SyncedGames int       `json:"synced_games"`
-	LastSeenAt  time.Time `json:"last_seen_at,omitempty"`
-	AgoSeconds  int64     `json:"ago_seconds"`
+	Online          bool      `json:"online"`
+	DeviceName      string    `json:"device_name,omitempty"`
+	Hostname        string    `json:"hostname,omitempty"`
+	Version         string    `json:"version,omitempty"`
+	ActiveRoute     string    `json:"active_route,omitempty"`
+	ActiveURL       string    `json:"active_url,omitempty"`
+	EdenRunning     bool      `json:"eden_running"`
+	SaveRoot        string    `json:"save_root,omitempty"`
+	SyncedGames     int       `json:"synced_games"`
+	BinarySHA256    string    `json:"binary_sha256,omitempty"`
+	UpdateAvailable bool      `json:"update_available"`
+	LastSeenAt      time.Time `json:"last_seen_at,omitempty"`
+	AgoSeconds      int64     `json:"ago_seconds"`
 }
 
 // HealthResponse is returned by GET /api/health.
@@ -63,12 +67,14 @@ type HealthResponse struct {
 	ConfigWritable   bool                 `json:"config_writable"`
 	DeckInstallCmd   string               `json:"deck_install_cmd"`
 	DeckAgentBuilt   bool                 `json:"deck_agent_built"`
+	AgentMeta        AgentBinaryMeta      `json:"agent_meta"`
 	TitleDBCount     int                  `json:"titledb_count"`
 	GameCount        int                  `json:"game_count"`
 	ConflictCount    int                  `json:"conflict_count"`
 	SSEClients       int                  `json:"sse_clients"`
 	PCWatcher        watcher.Status       `json:"pc_watcher"`
 	DeckAgent        AgentStatus          `json:"deck_agent"`
+	Devices          []DeviceStatus       `json:"devices"`
 }
 
 // Server ties together the Vault, SSE hub, optional PC watcher, REST API, and embedded Web UI.
@@ -82,9 +88,18 @@ type Server struct {
 
 	mu            sync.RWMutex
 	deckHeartbeat AgentStatus
+	devices       map[string]DeviceStatus
+	activities    []ActivityEvent
+	agentBinCache cachedAgentHash
 	pairing       *pairingSession
 	onConflict    func(game model.GameMeta)
 	onStateChange func()
+
+	backupMu      sync.Mutex
+	backupRunning bool
+	lastBackupAt  time.Time
+	lastBackupErr string
+	backupWakeCh  chan struct{}
 }
 
 // SetConfigPath binds the on-disk config.yaml path so Web UI settings updates persist atomically.
@@ -102,13 +117,18 @@ func (s *Server) snapshotConfig() config.ServerConfig {
 
 // New constructs the SaveHub HTTP server.
 func New(cfg config.ServerConfig, v *vault.Vault, hub *sse.Hub, w *watcher.LocalWatcher, webFS fs.FS) *Server {
-	return &Server{
-		cfg:     cfg,
-		vault:   v,
-		hub:     hub,
-		watcher: w,
-		webFS:   webFS,
+	s := &Server{
+		cfg:          cfg,
+		vault:        v,
+		hub:          hub,
+		watcher:      w,
+		webFS:        webFS,
+		devices:      make(map[string]DeviceStatus),
+		backupWakeCh: make(chan struct{}, 4),
 	}
+	s.loadActivities()
+	s.loadDevices()
+	return s
 }
 
 // SetTrayHooks registers optional callbacks for Windows System Tray status/notification updates.
@@ -147,6 +167,7 @@ func (s *Server) DeckStatus() AgentStatus {
 	age := time.Since(st.LastSeenAt)
 	st.AgoSeconds = int64(age.Seconds())
 	st.Online = age <= 75*time.Second
+	st.UpdateAvailable = isAgentUpdateAvailable(st.Version, st.BinarySHA256, s.AgentMeta())
 	return st
 }
 
@@ -183,9 +204,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/games/{platform}/{title_id}/rollback", s.handleRollback)
 	mux.HandleFunc("POST /api/games/{platform}/{title_id}/resolve-conflict", s.handleResolveConflict)
 	mux.HandleFunc("GET /api/backup/export-all", s.handleExportAll)
+	mux.HandleFunc("GET /api/backup/status", s.handleGetBackupStatus)
+	mux.HandleFunc("POST /api/backup/run", s.handleRunBackupNow)
+	mux.HandleFunc("GET /api/backup/snapshots/{filename}/download", s.handleDownloadBackupSnapshot)
+	mux.HandleFunc("DELETE /api/backup/snapshots/{filename}", s.handleDeleteBackupSnapshot)
+	mux.HandleFunc("GET /api/activity", s.handleGetActivity)
+	mux.HandleFunc("DELETE /api/activity", s.handleClearActivity)
 	mux.HandleFunc("GET /api/titledb/search", s.handleTitleDBSearch)
 	mux.HandleFunc("POST /api/titledb/refresh", s.handleTitleDBRefresh)
 	mux.HandleFunc("POST /api/agent/heartbeat", s.handleAgentHeartbeat)
+	mux.HandleFunc("GET /api/agent/meta", s.handleAgentMeta)
+	mux.HandleFunc("POST /api/agent/trigger-update", s.handleTriggerAgentUpdate)
 	mux.HandleFunc("GET /api/qr.svg", s.handleQRSVG)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
@@ -298,7 +327,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		pcStatus = watcher.Status{Mode: "vault_only", Installed: false, Message: "纯云端存储中心模式"}
 	}
 
-	_, agentErr := os.Stat(filepath.Join(cfg.AgentBinDir, "savehub-agent"))
+	agentMeta := s.AgentMeta()
 	installCmd := fmt.Sprintf("curl --noproxy '*' -sSL %s/install-deck.sh | bash", primary)
 	if cfg.AuthToken != "" {
 		installCmd = fmt.Sprintf(`curl --noproxy '*' -sSL -H "Authorization: Bearer %s" %s/install-deck.sh | bash`, cfg.AuthToken, primary)
@@ -307,6 +336,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	cfgWritable := s.cfgPath != ""
 	s.mu.RUnlock()
+
+	if dev := strings.TrimSpace(r.Header.Get("X-Device-Name")); dev != "" {
+		s.recordClientSeen(dev, r, "health")
+	}
 
 	writeJSON(w, http.StatusOK, HealthResponse{
 		Status:         "ok",
@@ -324,13 +357,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		TailscaleAddrs: tsAddrs,
 		ConfigWritable: cfgWritable,
 		DeckInstallCmd: installCmd,
-		DeckAgentBuilt: agentErr == nil,
+		DeckAgentBuilt: agentMeta.Available,
+		AgentMeta:      agentMeta,
 		TitleDBCount:   s.vault.TitleDB().Count(),
 		GameCount:      len(games),
 		ConflictCount:  conflicts,
 		SSEClients:     s.hub.ClientCount(),
 		PCWatcher:      pcStatus,
 		DeckAgent:      s.DeckStatus(),
+		Devices:        s.buildDevicesList(),
 	})
 }
 
@@ -390,7 +425,7 @@ func (s *Server) handleUploadAuto(w http.ResponseWriter, r *http.Request) {
 		s.writeUploadError(w, err)
 		return
 	}
-	s.handleUploadSideEffects(res, opts.SourceDevice)
+	s.handleUploadSideEffects(res, opts.SourceDevice, r)
 	status := http.StatusOK
 	if res.Outcome == model.OutcomeCreated {
 		status = http.StatusCreated
@@ -420,7 +455,7 @@ func (s *Server) handleCreateGame(w http.ResponseWriter, r *http.Request) {
 			s.writeUploadError(w, err)
 			return
 		}
-		s.handleUploadSideEffects(res, device)
+		s.handleUploadSideEffects(res, device, r)
 		writeJSON(w, http.StatusCreated, res)
 		return
 	}
@@ -472,7 +507,7 @@ func (s *Server) handleUploadGame(w http.ResponseWriter, r *http.Request) {
 		s.writeUploadError(w, err)
 		return
 	}
-	s.handleUploadSideEffects(res, opts.SourceDevice)
+	s.handleUploadSideEffects(res, opts.SourceDevice, r)
 	status := http.StatusOK
 	if res.Outcome == model.OutcomeCreated {
 		status = http.StatusCreated
@@ -516,7 +551,32 @@ func (s *Server) handleDownloadGame(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := s.vault.Download(platform, titleID, format, w); err != nil {
 		log.Printf("[http] download %s/%s failed: %v", platform, titleID, err)
+		return
 	}
+	dlDev := strings.TrimSpace(r.Header.Get("X-Device-Name"))
+	if dlDev == "" {
+		dlDev = strings.TrimSpace(r.URL.Query().Get("device"))
+	}
+	if dlDev == "" {
+		ua := strings.ToLower(r.Header.Get("User-Agent"))
+		if strings.Contains(ua, "okhttp") || strings.Contains(ua, "android") {
+			dlDev = "android"
+		} else {
+			dlDev = "web-ui"
+		}
+	}
+	s.recordClientSeen(dlDev, r, "download")
+	s.recordActivity(ActivityEvent{
+		Category: "sync",
+		Action:   "download",
+		Device:   dlDev,
+		Route:    classifyRequestRoute(r, ""),
+		Platform: meta.Platform,
+		TitleID:  meta.TitleID,
+		GameName: meta.EffectiveName(),
+		Revision: meta.Revision,
+		Bytes:    meta.TotalBytes,
+	})
 }
 
 func (s *Server) handlePatchGame(w http.ResponseWriter, r *http.Request) {
@@ -545,10 +605,23 @@ func (s *Server) handleDeleteGame(w http.ResponseWriter, r *http.Request) {
 	}
 	platform := r.PathValue("platform")
 	titleID := r.PathValue("title_id")
+	gameName := strings.ToUpper(titleID)
+	if existing, gErr := s.vault.GetGame(platform, titleID); gErr == nil {
+		gameName = existing.EffectiveName()
+	}
 	if err := s.vault.DeleteGame(platform, titleID); err != nil {
 		s.writeUploadError(w, err)
 		return
 	}
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "game_deleted",
+		Device:   "web-ui",
+		Route:    classifyRequestRoute(r, ""),
+		Platform: platform,
+		TitleID:  strings.ToUpper(titleID),
+		GameName: gameName,
+	})
 	s.hub.Broadcast("game_deleted", map[string]string{
 		"platform": platform,
 		"title_id": strings.ToUpper(titleID),
@@ -621,6 +694,17 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		s.writeUploadError(w, err)
 		return
 	}
+	s.recordActivity(ActivityEvent{
+		Category: "sync",
+		Action:   "rollback",
+		Device:   actor,
+		Route:    classifyRequestRoute(r, ""),
+		Platform: meta.Platform,
+		TitleID:  meta.TitleID,
+		GameName: meta.EffectiveName(),
+		Revision: meta.Revision,
+		Bytes:    meta.TotalBytes,
+	})
 	s.hub.Broadcast("game_updated", meta)
 	if s.watcher != nil {
 		s.watcher.NotifyRemoteUpdate(meta.Platform, meta.TitleID, actor)
@@ -645,6 +729,17 @@ func (s *Server) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
 		s.writeUploadError(w, err)
 		return
 	}
+	s.recordActivity(ActivityEvent{
+		Category: "conflict",
+		Action:   "conflict_resolved",
+		Device:   "web-ui",
+		Route:    classifyRequestRoute(r, ""),
+		Platform: meta.Platform,
+		TitleID:  meta.TitleID,
+		GameName: meta.EffectiveName(),
+		Revision: meta.Revision,
+		Detail:   body.Action,
+	})
 	s.hub.Broadcast("conflict_resolved", meta)
 	s.hub.Broadcast("game_updated", meta)
 	if s.watcher != nil {
@@ -687,6 +782,13 @@ func (s *Server) handleTitleDBRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renamedGames, _ := s.vault.RefreshDisplayNames()
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "titledb_refreshed",
+		Device:   defaultString(s.snapshotConfig().DeviceName, "pc"),
+		Route:    classifyRequestRoute(r, ""),
+		Detail:   fmt.Sprintf("%d|%d", s.vault.TitleDB().Count(), updatedEntries),
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"updated_entries": updatedEntries,
 		"renamed_games":   renamedGames,
@@ -696,36 +798,96 @@ func (s *Server) handleTitleDBRefresh(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		DeviceName  string `json:"device_name"`
-		Hostname    string `json:"hostname"`
-		EdenRunning bool   `json:"eden_running"`
-		SaveRoot    string `json:"save_root"`
-		SyncedGames int    `json:"synced_games"`
+		DeviceName   string `json:"device_name"`
+		Hostname     string `json:"hostname"`
+		Version      string `json:"version"`
+		OS           string `json:"os"`
+		Arch         string `json:"arch"`
+		ActiveURL    string `json:"active_url"`
+		BinarySHA256 string `json:"binary_sha256"`
+		EdenRunning  bool   `json:"eden_running"`
+		SaveRoot     string `json:"save_root"`
+		SyncedGames  int    `json:"synced_games"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "心跳 JSON 格式错误")
 		return
 	}
 	now := time.Now().UTC()
+	devName := defaultString(body.DeviceName, "steam-deck")
+	route := classifyRequestRoute(r, body.ActiveURL)
+	ip := extractRemoteIP(r)
+	agentMeta := s.AgentMeta()
+	updAvail := isAgentUpdateAvailable(body.Version, body.BinarySHA256, agentMeta)
+
 	st := AgentStatus{
-		Online:      true,
-		DeviceName:  defaultString(body.DeviceName, "steam-deck"),
-		Hostname:    body.Hostname,
-		EdenRunning: body.EdenRunning,
-		SaveRoot:    body.SaveRoot,
-		SyncedGames: body.SyncedGames,
-		LastSeenAt:  now,
-		AgoSeconds:  0,
+		Online:          true,
+		DeviceName:      devName,
+		Hostname:        body.Hostname,
+		Version:         body.Version,
+		ActiveRoute:     route,
+		ActiveURL:       body.ActiveURL,
+		EdenRunning:     body.EdenRunning,
+		SaveRoot:        body.SaveRoot,
+		SyncedGames:     body.SyncedGames,
+		BinarySHA256:    body.BinarySHA256,
+		UpdateAvailable: updAvail,
+		LastSeenAt:      now,
+		AgoSeconds:      0,
 	}
+
+	devKey := strings.ToLower(devName)
+	versionUpgraded := false
+	prevVer := ""
+
 	s.mu.Lock()
+	if s.devices == nil {
+		s.devices = make(map[string]DeviceStatus)
+	}
+	if prev, ok := s.devices[devKey]; ok && prev.Version != "" && body.Version != "" && prev.Version != body.Version {
+		versionUpgraded = true
+		prevVer = prev.Version
+	}
 	s.deckHeartbeat = st
+	s.devices[devKey] = DeviceStatus{
+		DeviceName:      devName,
+		Role:            "agent",
+		Hostname:        body.Hostname,
+		Version:         body.Version,
+		OS:              defaultString(body.OS, "linux"),
+		Arch:            defaultString(body.Arch, "amd64"),
+		Online:          true,
+		ActiveRoute:     route,
+		ActiveURL:       body.ActiveURL,
+		RemoteIP:        ip,
+		EdenRunning:     body.EdenRunning,
+		SaveRoot:        body.SaveRoot,
+		SyncedGames:     body.SyncedGames,
+		BinarySHA256:    body.BinarySHA256,
+		UpdateAvailable: updAvail,
+		LastSeenAt:      now,
+		AgoSeconds:      0,
+	}
+	s.saveDevicesLocked()
 	s.mu.Unlock()
+
+	if versionUpgraded {
+		s.recordActivity(ActivityEvent{
+			Category: "system",
+			Action:   "agent_updated",
+			Device:   devName,
+			Route:    route,
+			Detail:   prevVer + " -> " + body.Version,
+		})
+	}
 
 	s.hub.Broadcast("agent_heartbeat", st)
 	s.notifyTrayState()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":  true,
-		"now": now,
+		"ok":               true,
+		"now":              now,
+		"server_version":   ServerVersion,
+		"update_available": updAvail,
 	})
 }
 
@@ -780,15 +942,44 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (s *Server) handleUploadSideEffects(res model.UploadResult, sourceDevice string) {
+func (s *Server) handleUploadSideEffects(res model.UploadResult, sourceDevice string, r *http.Request) {
+	route := classifyRequestRoute(r, "")
+	s.recordClientSeen(sourceDevice, r, res.Outcome)
+
 	switch res.Outcome {
 	case model.OutcomeCreated, model.OutcomeFastForward:
+		act := "upload_updated"
+		if res.Outcome == model.OutcomeCreated {
+			act = "upload_created"
+		}
+		s.recordActivity(ActivityEvent{
+			Category: "sync",
+			Action:   act,
+			Device:   sourceDevice,
+			Route:    route,
+			Platform: res.Game.Platform,
+			TitleID:  res.Game.TitleID,
+			GameName: res.Game.EffectiveName(),
+			Revision: res.Game.Revision,
+			Bytes:    res.Game.TotalBytes,
+		})
 		s.hub.Broadcast("game_updated", res.Game)
 		if s.watcher != nil {
 			s.watcher.NotifyRemoteUpdate(res.Game.Platform, res.Game.TitleID, sourceDevice)
 		}
 		s.notifyTrayState()
 	case model.OutcomeConflict:
+		s.recordActivity(ActivityEvent{
+			Category: "conflict",
+			Action:   "conflict_detected",
+			Device:   sourceDevice,
+			Route:    route,
+			Platform: res.Game.Platform,
+			TitleID:  res.Game.TitleID,
+			GameName: res.Game.EffectiveName(),
+			Revision: res.Game.Revision,
+			Bytes:    res.Game.TotalBytes,
+		})
 		s.hub.Broadcast("conflict_detected", map[string]any{
 			"game":     res.Game,
 			"conflict": res.Conflict,

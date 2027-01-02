@@ -5,11 +5,12 @@
 **零命令行 · 自托管 · 三端自动同步的 Switch 模拟器（Eden）局部云存档中心**
 
 [![Release](https://img.shields.io/github/v/release/brustli/SaveHubLAN?label=Release&color=2563eb)](https://github.com/brustli/SaveHubLAN/releases)
+[![CI](https://github.com/brustli/SaveHubLAN/actions/workflows/ci.yml/badge.svg)](https://github.com/brustli/SaveHubLAN/actions/workflows/ci.yml)
 [![Docker](https://img.shields.io/badge/Docker-GHCR%20amd64%20%7C%20arm64-0db7ed?logo=docker&logoColor=white)](https://github.com/brustli/SaveHubLAN/pkgs/container/savehublan)
 [![Go](https://img.shields.io/badge/Go-1.22%2B%20Zero--Dep-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20GPLv3-22c55e)](LICENSE)
 
-**简体中文** | [English](README_EN.md)
+**简体中文** | [English](README_EN.md) | [更新日志 (Changelog)](CHANGELOG.md)
 
 </div>
 
@@ -37,9 +38,30 @@
 
 ---
 
+## 界面预览
+
+| 中文主控台（多设备路由面板 + 冲突横幅 + 游戏卡片） | 实时同步流水抽屉 & 中/英一键切换 |
+| :---: | :---: |
+| ![SaveHub LAN 中文主控台](docs/images/dashboard-zh.png) | ![实时同步流水抽屉](docs/images/activity-drawer.png) |
+
+<details>
+<summary>点击展开：二维码 + 6 位临时配对码弹窗</summary>
+
+![设备配对与扫码直连弹窗](docs/images/pairing-modal.png)
+
+</details>
+
+---
+
 ## 核心亮点
 
-### 1. 零命令行部署与扫码配对
+### 1. 零命令行部署、多设备可观测与远程升级
+* **多设备在线面板 + 实时同步流水 + 网页中/英双语（v0.4.1）**：
+  * 主控台实时展示 **PC / NAS、Steam Deck、Android** 的在线状态、代理版本与当前连接路由（`本机` / `LAN 局域网` / `Tailscale 外网`）；
+  * 顶部一键展开 **实时同步流水抽屉**（持久化保留最近 200 条同步、冲突、备份与升级事件，支持按分类筛选）；
+  * 网页顶栏支持 **简体中文 / English 一键无缝切换**。
+* **Steam Deck 代理一键远程自更新（v0.4.1）**：PC / NAS 升级后，多设备面板与设置页自动检测 Deck 代理版本差异，一键推送远程静默更新（校验 ELF 头与 SHA-256，Eden 运行中自动延后至退游戏后原子替换并由 `systemd` 自动拉起）。
+* **服务端内置定时全库 ZIP 自动备份（v0.4.1）**：在网页 **⚙ 设置** 可直接开启定时自动全库灾备与滚动保留（Windows PC 与 Docker NAS 通用，免写外部脚本），并支持一键下载历史全库快照。
 * **Windows PC 免编译开箱即用**：下载解压双击 `savehub-server.exe`，右下角托盘勾选 **开机自动启动**，点击 **一键配置 Windows 防火墙**（或网页 **⚙ 设置** 一键放行，弹窗点「是」自动放行局域网与 Tailscale `100.64.0.0/10`）。
 * **Docker / NAS 7×24 小时常驻**：提供多架构官方镜像 `ghcr.io/brustli/savehublan:latest`（`linux/amd64` + `linux/arm64`，约 18 MB，内置 Steam Deck 代理二进制），适配群晖、飞牛 fnOS、极空间、Unraid、树莓派，详见 [docs/DOCKER_NAS_GUIDE.md](docs/DOCKER_NAS_GUIDE.md)。
 * **统一配对通道（二维码 + 6 位限时配对码）**：网页右上角一键生成 `savehub://pair` 二维码（同时封装局域网主地址、Tailscale 外网地址与令牌）和 **6 位限时配对码**（5 分钟有效、最多 5 次、防爆破锁定）。
@@ -170,7 +192,7 @@ SaveHubLAN/
 
 ## 开源许可与免责声明
 
-* **双重许可**：
+* **双重许可**（详见 [NOTICE](NOTICE)）：
   * 核心 Go 服务端、Steam Deck 代理、内嵌 Web UI、Docker 打包与工具脚本（`eden-android/` 以外全部代码）采用 **[MIT License](LICENSE)** 开源；
   * `eden-android/` 下的 Kotlin 同步模块与注入脚本采用 **[GNU GPL v3.0 or later](eden-android/LICENSE)** 开源，以完全兼容上游 Eden / yuzu Android 许可证。
 * **免责声明**：

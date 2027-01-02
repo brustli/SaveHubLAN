@@ -1,6 +1,9 @@
 (() => {
   'use strict';
 
+  const i18n = window.SaveHubI18n;
+  const t = (k, vars) => (i18n ? i18n.t(k, vars) : k);
+
   const STORAGE_BASES_KEY = 'savehub_lan_downloaded_bases_v1';
   const STORAGE_TOKEN_KEY = 'savehub_lan_auth_token_v1';
   const STORAGE_AUTOCLEAN_KEY = 'savehub_lan_autoclean_export_v1';
@@ -96,9 +99,15 @@
     pendingConfirmUpload: null,
     renameTargetGame: null,
     sse: null,
+    sseState: 'connecting',
     openDropdownKey: null,
     boundDirHandle: null,
     boundDirGranted: false,
+    activities: [],
+    activityFilter: 'all',
+    activityUnread: 0,
+    activityOpen: false,
+    backupStatus: null,
   };
 
   // --- IndexedDB Directory Handle Persistence ---
@@ -194,23 +203,23 @@
     const bar = $('boundDirBar');
     if (!state.boundDirHandle) {
       bar.classList.add('hidden');
-      $('btnBindDir').textContent = '📂 绑定上传/下载目录';
+      $('btnBindDir').textContent = t('btn_bind_dir');
       return;
     }
     bar.classList.remove('hidden');
-    $('boundDirName').textContent = state.boundDirHandle.name || '已选目录';
+    $('boundDirName').textContent = state.boundDirHandle.name || 'SyncDir';
     if (state.boundDirGranted) {
       $('boundDirBadge').className = 'badge badge-synced';
-      $('boundDirBadge').textContent = '📂 上传/下载共用目录已就绪';
-      $('boundDirHint').textContent = '下载直写并自动清理同游戏旧云端包 · 上传自动区分 Eden 导出包';
-      $('btnScanBoundDir').textContent = '🔍 扫描目录 ZIP';
+      $('boundDirBadge').textContent = t('bound_ready_badge');
+      $('boundDirHint').textContent = t('bound_ready_hint');
+      $('btnScanBoundDir').textContent = t('bound_scan_btn');
     } else {
       $('boundDirBadge').className = 'badge badge-conflict';
-      $('boundDirBadge').textContent = '🔒 已记住目录（点一下恢复授权）';
-      $('boundDirHint').textContent = '点右侧按钮恢复读写权限，上传与下载均自动使用此目录';
-      $('btnScanBoundDir').textContent = '🔓 恢复授权并扫描';
+      $('boundDirBadge').textContent = t('bound_locked_badge');
+      $('boundDirHint').textContent = t('bound_locked_hint');
+      $('btnScanBoundDir').textContent = t('bound_unlock_btn');
     }
-    $('btnBindDir').textContent = `📂 ${state.boundDirHandle.name || '已绑定目录'}`;
+    $('btnBindDir').textContent = `📂 ${state.boundDirHandle.name || 'SyncDir'}`;
   }
 
   // --- Helpers ---
@@ -310,17 +319,17 @@
   }
 
   function formatRelative(iso) {
-    if (!iso) return '未知';
+    if (!iso) return t('time_unknown');
     const d = new Date(iso);
     const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (diffSec < 10) return '刚刚';
-    if (diffSec < 60) return `${diffSec} 秒前`;
+    if (diffSec < 10) return t('time_just_now');
+    if (diffSec < 60) return t('time_sec_ago', { n: diffSec });
     const min = Math.floor(diffSec / 60);
-    if (min < 60) return `${min} 分钟前`;
+    if (min < 60) return t('time_min_ago', { n: min });
     const hr = Math.floor(min / 60);
-    if (hr < 24) return `${hr} 小时前`;
+    if (hr < 24) return t('time_hr_ago', { n: hr });
     const day = Math.floor(hr / 24);
-    if (day < 30) return `${day} 天前`;
+    if (day < 30) return t('time_day_ago', { n: day });
     return formatExact(iso);
   }
 
@@ -328,7 +337,8 @@
     if (!iso) return '-';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime()) || d.getFullYear() < 1980) return '-';
-    return d.toLocaleString('zh-CN', { hour12: false });
+    const locale = i18n && i18n.getLang() === 'en' ? 'en-US' : 'zh-CN';
+    return d.toLocaleString(locale, { hour12: false });
   }
 
   function deviceBadge(dev) {
@@ -340,21 +350,23 @@
   }
 
   function effectiveName(g) {
-    return g.custom_alias || g.display_name || g.english_name || g.title_id;
+    if (g.custom_alias) return g.custom_alias;
+    if (i18n && i18n.getLang() === 'en' && g.english_name) return g.english_name;
+    return g.display_name || g.english_name || g.title_id;
   }
 
   function noteLabel(note) {
-    const map = {
-      replaced_by_upload: '常规更新旧档',
-      force_overwrite: '强制覆盖前旧档',
-      pre_rollback: '回滚前自动备份',
-      conflict_discarded: '冲突裁决留底',
-      replaced_by_conflict: '被冲突版替换留底',
+    const keyMap = {
+      replaced_by_upload: 'note_replaced_by_upload',
+      force_overwrite: 'note_force_overwrite',
+      pre_rollback: 'note_pre_rollback',
+      conflict_discarded: 'note_conflict_discarded',
+      replaced_by_conflict: 'note_replaced_by_conflict',
     };
-    return map[note] || note || '历史快照';
+    return keyMap[note] ? t(keyMap[note]) : (note || t('note_default'));
   }
 
-  // --- Modal Management ---
+  // --- Modal & Drawer Management ---
   function openModal(id) {
     closeAllModals();
     $('modalBackdrop').classList.remove('hidden');
@@ -363,7 +375,8 @@
 
   function closeAllModals() {
     $('modalBackdrop').classList.add('hidden');
-    document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
+    document.querySelectorAll('.modal, .drawer').forEach((m) => m.classList.add('hidden'));
+    state.activityOpen = false;
     stopPairingCountdown();
   }
 
@@ -390,8 +403,9 @@
       renderHealth();
     } catch (err) {
       if (err.status !== 401) {
+        state.sseState = 'error';
         $('sseDot').className = 'dot dot-warn';
-        $('sseText').textContent = '服务端连接异常';
+        $('sseText').textContent = t('sse_error');
       }
     }
   }
@@ -410,6 +424,102 @@
     }
   }
 
+  function renderSSEStatus() {
+    const map = {
+      connecting: ['dot dot-muted', t('sse_connecting')],
+      connected: ['dot dot-ok', t('sse_connected')],
+      reconnecting: ['dot dot-warn', t('sse_reconnecting')],
+      error: ['dot dot-warn', t('sse_error')],
+    };
+    const [cls, text] = map[state.sseState] || map.connecting;
+    $('sseDot').className = cls;
+    $('sseText').textContent = text;
+  }
+
+  function routeBadgeHtml(route) {
+    const r = (route || 'lan').toLowerCase();
+    const cls = r === 'tailscale' ? 'route-tailscale' : r === 'local' ? 'route-local' : 'route-lan';
+    const ico = r === 'tailscale' ? '🌐 ' : r === 'local' ? '💻 ' : '🏠 ';
+    const label = t(`dev_route_${r}`) || route;
+    return `<span class="route-pill ${cls}">${ico}${escapeHtml(label)}</span>`;
+  }
+
+  function deviceIcon(d) {
+    const name = (d.device_name || '').toLowerCase();
+    if (d.role === 'server') return '🖥️';
+    if (d.role === 'agent' || name.includes('deck')) return '🎮';
+    if (name.includes('android') || (d.os || '').toLowerCase() === 'android') return '📱';
+    return '💻';
+  }
+
+  function renderDevices() {
+    const h = state.health;
+    const strip = $('devicesStrip');
+    if (!h || !Array.isArray(h.devices) || h.devices.length === 0) {
+      strip.classList.add('hidden');
+      return;
+    }
+    strip.classList.remove('hidden');
+    const targetVer = (h.agent_meta && h.agent_meta.server_version) || h.version || '';
+
+    strip.innerHTML = `
+      <div class="devices-strip-head">
+        <div class="devices-strip-title">
+          <span>📡 ${escapeHtml(t('devices_title'))}</span>
+          <span class="badge badge-rev mono">${h.devices.length}</span>
+        </div>
+        <span class="muted small">${escapeHtml(t('devices_subtitle'))}</span>
+      </div>
+      <div class="devices-grid">
+        ${h.devices.map((d) => {
+          const isAgent = d.role === 'agent';
+          const isServer = d.role === 'server';
+          const dotCls = d.eden_running ? 'dot-warn' : d.online ? 'dot-ok' : 'dot-muted';
+          const cardCls = d.eden_running ? 'is-playing' : d.online ? 'is-online' : '';
+          const statusLabel = d.eden_running
+            ? t('dev_playing')
+            : d.online
+              ? (d.role === 'client' ? t('dev_recent') : t('dev_online'))
+              : t('dev_offline');
+          const roleLabel = isServer ? t('dev_role_server') : isAgent ? t('dev_role_agent') : t('dev_role_client');
+          const verHtml = d.version ? `<span class="badge badge-rev mono">v${escapeHtml(d.version)}</span>` : '';
+          const routeHtml = d.active_route ? routeBadgeHtml(d.active_route) : '';
+          const rightInfo = isAgent && d.synced_games > 0
+            ? t('dev_games_count', { n: d.synced_games })
+            : (d.last_seen_at && !isServer ? formatRelative(d.last_seen_at) : roleLabel);
+          const showUpdateBtn = isAgent && d.online && d.update_available && h.deck_agent_built;
+
+          return `
+            <div class="device-card ${cardCls}">
+              <div class="device-card-top">
+                <div class="device-name-wrap">
+                  <span class="dot ${dotCls}"></span>
+                  <span>${deviceIcon(d)} ${escapeHtml(d.device_name)}</span>
+                </div>
+                <span class="badge ${d.eden_running ? 'badge-conflict' : d.online ? 'badge-synced' : 'badge-ignored'}">${escapeHtml(statusLabel)}</span>
+              </div>
+              <div class="device-meta">
+                <span class="badge badge-dev-other">${escapeHtml(roleLabel)}</span>
+                ${verHtml}
+                ${routeHtml}
+              </div>
+              <div class="device-foot">
+                <span title="${escapeHtml(formatExact(d.last_seen_at))}">${escapeHtml(rightInfo)}</span>
+                ${showUpdateBtn
+                  ? `<button type="button" class="btn btn-warning btn-sm" style="min-height:26px;padding:2px 9px;font-size:0.75rem;" data-trigger-deck-update>${escapeHtml(t('dev_update_btn', { ver: targetVer }))}</button>`
+                  : (isAgent && d.online && !d.update_available && h.deck_agent_built ? `<span class="small" style="color:#34d399;">✓ ${escapeHtml(t('dev_up_to_date'))}</span>` : '')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    strip.querySelectorAll('[data-trigger-deck-update]').forEach((btn) => {
+      btn.addEventListener('click', () => triggerRemoteDeckUpdate(btn));
+    });
+  }
+
   function renderHealth() {
     const h = state.health;
     if (!h) return;
@@ -419,28 +529,31 @@
     if (deck.online) {
       deckPill.className = 'status-pill ' + (deck.eden_running ? 'pill-warn' : 'pill-ok');
       $('deckPillText').textContent = deck.eden_running
-        ? 'Deck: 游戏中 (已锁写)'
-        : `Deck: 在线 (${deck.ago_seconds}s前)`;
+        ? t('deck_pill_playing')
+        : t('deck_pill_online', { sec: deck.ago_seconds });
     } else {
       deckPill.className = 'status-pill pill-muted';
-      $('deckPillText').textContent = 'Deck: 未在线';
+      $('deckPillText').textContent = t('deck_pill_offline');
     }
 
     const pc = h.pc_watcher || {};
     const pcPill = $('pcPill');
     if (pc.mode === 'vault_only') {
       pcPill.className = 'status-pill pill-info hide-xs';
-      $('pcPillText').textContent = 'PC: 纯云端中心';
+      $('pcPillText').textContent = t('pc_pill_vault_only');
     } else if (pc.mode === 'eden_running') {
       pcPill.className = 'status-pill pill-warn hide-xs';
-      $('pcPillText').textContent = 'PC: Eden 运行中';
+      $('pcPillText').textContent = t('pc_pill_running');
     } else if (pc.mode === 'paused') {
       pcPill.className = 'status-pill pill-muted hide-xs';
-      $('pcPillText').textContent = 'PC: 本机同步已暂停';
+      $('pcPillText').textContent = t('pc_pill_paused');
     } else {
       pcPill.className = 'status-pill pill-ok hide-xs';
-      $('pcPillText').textContent = 'PC: 本机同步中';
+      $('pcPillText').textContent = t('pc_pill_watching');
     }
+
+    renderSSEStatus();
+    renderDevices();
   }
 
   function renderConflictBanner() {
@@ -451,8 +564,9 @@
       return;
     }
     banner.classList.remove('hidden');
-    const names = conflicts.map((g) => effectiveName(g)).join('、');
-    $('conflictBannerText').textContent = `共 ${conflicts.length} 款游戏存在双端离线冲突（${names}），已安全隔离，绝未覆盖您的存档。`;
+    const sep = i18n && i18n.getLang() === 'en' ? ', ' : '、';
+    const names = conflicts.map((g) => effectiveName(g)).join(sep);
+    $('conflictBannerText').textContent = t('conflict_banner_text', { count: conflicts.length, names });
     $('btnOpenFirstConflict').onclick = () => openConflictModal(conflicts[0]);
   }
 
@@ -479,30 +593,30 @@
 
     grid.innerHTML = list.map((g) => {
       const name = effectiveName(g);
-      const showSubEN = g.english_name && g.english_name !== name;
+      const subName = (i18n && i18n.getLang() === 'en') ? (g.display_name && g.display_name !== name ? g.display_name : '') : (g.english_name && g.english_name !== name ? g.english_name : '');
       const dev = deviceBadge(g.source_device);
       const isConflict = g.status === 'conflict' || g.conflict_count > 0;
       const isMuted = g.ignored || g.archived;
       const key = `${g.platform}/${g.title_id}`;
       const localBase = getDownloadedBase(g.platform, g.title_id);
-      const localHint = localBase && localBase.revision ? ` · 本机上次下载 rev${localBase.revision}` : '';
+      const localHint = localBase && localBase.revision ? t('card_local_hint', { rev: localBase.revision }) : '';
 
       return `
         <article class="game-card ${isConflict ? 'is-conflict' : ''} ${isMuted ? 'is-muted' : ''}" data-key="${escapeHtml(key)}">
           <div class="card-head">
             <div>
               <div class="game-title">${escapeHtml(name)}</div>
-              ${showSubEN ? `<div class="game-en">${escapeHtml(g.english_name)}</div>` : ''}
-              <span class="tid-chip mono" data-copy-tid="${escapeHtml(g.title_id)}" title="点击复制 TitleID">${escapeHtml(g.title_id)}</span>
+              ${subName ? `<div class="game-en">${escapeHtml(subName)}</div>` : ''}
+              <span class="tid-chip mono" data-copy-tid="${escapeHtml(g.title_id)}" title="${escapeHtml(t('copy_tid_title'))}">${escapeHtml(g.title_id)}</span>
             </div>
             <div class="menu-wrap">
-              <button class="menu-btn" data-menu-btn="${escapeHtml(key)}" aria-label="更多操作">⋯</button>
+              <button class="menu-btn" data-menu-btn="${escapeHtml(key)}" aria-label="More">⋯</button>
               <div class="dropdown hidden" data-menu-panel="${escapeHtml(key)}">
-                <button data-act="rename" data-key="${escapeHtml(key)}">✏️ 编辑显示名称</button>
-                <button data-act="download-flat" data-key="${escapeHtml(key)}">📄 下载平铺 ZIP (flat)</button>
-                <button data-act="toggle-ignore" data-key="${escapeHtml(key)}">${g.ignored ? '✅ 恢复自动同步' : '🔕 忽略自动同步'}</button>
-                <button data-act="toggle-archive" data-key="${escapeHtml(key)}">${g.archived ? '📂 取消归档' : '📦 归档隐藏'}</button>
-                <button class="danger" data-act="delete" data-key="${escapeHtml(key)}">🗑️ 彻底删除云端存档</button>
+                <button data-act="rename" data-key="${escapeHtml(key)}">${escapeHtml(t('menu_rename'))}</button>
+                <button data-act="download-flat" data-key="${escapeHtml(key)}">${escapeHtml(t('menu_download_flat'))}</button>
+                <button data-act="toggle-ignore" data-key="${escapeHtml(key)}">${escapeHtml(g.ignored ? t('menu_unignore') : t('menu_ignore'))}</button>
+                <button data-act="toggle-archive" data-key="${escapeHtml(key)}">${escapeHtml(g.archived ? t('menu_unarchive') : t('menu_archive'))}</button>
+                <button class="danger" data-act="delete" data-key="${escapeHtml(key)}">${escapeHtml(t('menu_delete'))}</button>
               </div>
             </div>
           </div>
@@ -511,21 +625,21 @@
             <span class="badge badge-rev mono">rev${g.revision}</span>
             <span class="badge ${dev.cls}">${escapeHtml(dev.label)}</span>
             ${isConflict
-              ? `<span class="badge badge-conflict" data-act="resolve" data-key="${escapeHtml(key)}">⚠ 存在冲突 (${g.conflict_count || 1}) · 点击处理</span>`
-              : `<span class="badge badge-synced">已同步</span>`}
-            ${g.ignored ? `<span class="badge badge-ignored">已忽略</span>` : ''}
-            ${g.archived ? `<span class="badge badge-archived">已归档</span>` : ''}
+              ? `<span class="badge badge-conflict" data-act="resolve" data-key="${escapeHtml(key)}">${escapeHtml(t('card_conflict', { n: g.conflict_count || 1 }))}</span>`
+              : `<span class="badge badge-synced">${escapeHtml(t('card_synced'))}</span>`}
+            ${g.ignored ? `<span class="badge badge-ignored">${escapeHtml(t('card_ignored'))}</span>` : ''}
+            ${g.archived ? `<span class="badge badge-archived">${escapeHtml(t('card_archived'))}</span>` : ''}
           </div>
 
           <div class="meta-row">
             <span title="${escapeHtml(formatExact(g.updated_at))}">🕒 ${escapeHtml(formatRelative(g.updated_at))}${escapeHtml(localHint)}</span>
-            <span class="mono">${g.file_count || 0} 文件 · ${formatBytes(g.total_bytes)}</span>
+            <span class="mono">${escapeHtml(t('card_files_meta', { n: g.file_count || 0, size: formatBytes(g.total_bytes) }))}</span>
           </div>
 
           <div class="card-actions">
-            <button class="btn btn-primary" data-act="download" data-key="${escapeHtml(key)}" ${g.revision === 0 ? 'disabled' : ''}>⬇ 下载最新</button>
-            <button class="btn btn-secondary" data-act="upload" data-key="${escapeHtml(key)}">⬆ 上传覆盖</button>
-            <button class="btn btn-secondary" data-act="history" data-key="${escapeHtml(key)}">🕘 历史/回滚</button>
+            <button class="btn btn-primary" data-act="download" data-key="${escapeHtml(key)}" ${g.revision === 0 ? 'disabled' : ''}>${escapeHtml(t('card_btn_download'))}</button>
+            <button class="btn btn-secondary" data-act="upload" data-key="${escapeHtml(key)}">${escapeHtml(t('card_btn_upload'))}</button>
+            <button class="btn btn-secondary" data-act="history" data-key="${escapeHtml(key)}">${escapeHtml(t('card_btn_history'))}</button>
           </div>
         </article>
       `;
@@ -1120,32 +1234,32 @@
         return `
           <div class="compare-grid">
             <div class="compare-col col-cloud">
-              <div class="compare-title">☁️ 云端当前版本 (rev${cloud.revision})</div>
+              <div class="compare-title">${escapeHtml(t('conf_cloud_ver', { rev: cloud.revision }))}</div>
               <div class="kv-list">
-                <div class="kv-row"><span>来源设备</span><strong>${escapeHtml(cloudDev.label)}</strong></div>
-                <div class="kv-row"><span>上传时间</span><span>${escapeHtml(formatExact(cloud.updated_at))}</span></div>
-                <div class="kv-row"><span>内部最新修改</span><span>${escapeHtml(formatExact(cloud.newest_file_mtime))}</span></div>
-                <div class="kv-row"><span>文件统计</span><span class="mono">${cloud.file_count} 文件 · ${formatBytes(cloud.total_bytes)}</span></div>
-                <div class="kv-row"><span>内容哈希</span><span class="mono">${escapeHtml((cloud.content_hash || '').slice(7, 19))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_dev'))}</span><strong>${escapeHtml(cloudDev.label)}</strong></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_time'))}</span><span>${escapeHtml(formatExact(cloud.updated_at))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_mtime'))}</span><span>${escapeHtml(formatExact(cloud.newest_file_mtime))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_files'))}</span><span class="mono">${escapeHtml(t('card_files_meta', { n: cloud.file_count, size: formatBytes(cloud.total_bytes) }))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_hash'))}</span><span class="mono">${escapeHtml((cloud.content_hash || '').slice(7, 19))}</span></div>
               </div>
               ${renderFileDetails(cloud.files)}
-              <button class="btn btn-primary" data-resolve="keep_cloud" data-cid="${escapeHtml(c.id)}">保留云端版本</button>
+              <button class="btn btn-primary" data-resolve="keep_cloud" data-cid="${escapeHtml(c.id)}">${escapeHtml(t('conf_keep_cloud'))}</button>
             </div>
 
             <div class="compare-col col-conflict">
-              <div class="compare-title">⚡ 冲突提交版本</div>
+              <div class="compare-title">${escapeHtml(t('conf_submit_ver'))}</div>
               <div class="kv-list">
-                <div class="kv-row"><span>来源设备</span><strong>${escapeHtml(confDev.label)}</strong></div>
-                <div class="kv-row"><span>上传时间</span><span>${escapeHtml(formatExact(c.uploaded_at))}</span></div>
-                <div class="kv-row"><span>内部最新修改</span><span>${escapeHtml(formatExact(c.newest_file_mtime))}</span></div>
-                <div class="kv-row"><span>文件统计</span><span class="mono">${c.file_count} 文件 · ${formatBytes(c.total_bytes)}</span></div>
-                <div class="kv-row"><span>内容哈希</span><span class="mono">${escapeHtml((c.content_hash || '').slice(7, 19))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_dev'))}</span><strong>${escapeHtml(confDev.label)}</strong></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_time'))}</span><span>${escapeHtml(formatExact(c.uploaded_at))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_mtime'))}</span><span>${escapeHtml(formatExact(c.newest_file_mtime))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_files'))}</span><span class="mono">${escapeHtml(t('card_files_meta', { n: c.file_count, size: formatBytes(c.total_bytes) }))}</span></div>
+                <div class="kv-row"><span>${escapeHtml(t('conf_hash'))}</span><span class="mono">${escapeHtml((c.content_hash || '').slice(7, 19))}</span></div>
               </div>
               ${renderFileDetails(c.files)}
-              <button class="btn btn-warning" data-resolve="use_conflict" data-cid="${escapeHtml(c.id)}">采用冲突版本</button>
+              <button class="btn btn-warning" data-resolve="use_conflict" data-cid="${escapeHtml(c.id)}">${escapeHtml(t('conf_use_conflict'))}</button>
             </div>
           </div>
-          <p class="muted small" style="margin:0;">安全提示：无论选择哪一方，被舍弃的版本都会自动归档保存至历史快照（history/），随时可回滚。</p>
+          <p class="muted small" style="margin:0;">${escapeHtml(t('conf_safety_tip'))}</p>
         `;
       }).join('<hr style="border:none;border-top:1px solid var(--border);margin:8px 0;"/>');
 
@@ -1184,7 +1298,7 @@
     if (!files || files.length === 0) return '';
     return `
       <details class="file-details">
-        <summary>展开查看 ${files.length} 个存档文件</summary>
+        <summary>${escapeHtml(t('hist_expand_files', { n: files.length }))}</summary>
         <ul class="file-list mono">
           ${files.map((f) => `<li><span>${escapeHtml(f.path)}</span><span>${formatBytes(f.size)}</span></li>`).join('')}
         </ul>
@@ -1194,9 +1308,9 @@
 
   // --- History Modal ---
   async function openHistoryModal(g) {
-    $('historyModalTitle').textContent = `历史快照 · ${effectiveName(g)}`;
-    $('historyModalSub').textContent = `当前云端 rev${g.revision} · 默认保留最近 10 份历史快照`;
-    $('historyModalBody').innerHTML = '<div class="muted">正在加载历史记录...</div>';
+    $('historyModalTitle').textContent = `${t('modal_history_title')} · ${effectiveName(g)}`;
+    $('historyModalSub').textContent = t('hist_sub', { rev: g.revision });
+    $('historyModalBody').innerHTML = '<div class="muted">...</div>';
     openModal('historyModal');
 
     try {
@@ -1208,14 +1322,14 @@
       if (conflicts.length > 0) {
         html += `
           <div class="conflict-banner">
-            <div><strong>当前存在 ${conflicts.length} 个未裁决冲突</strong></div>
-            <button id="btnJumpConflictFromHist" class="btn btn-warning btn-sm">前往对比裁决</button>
+            <div><strong>${escapeHtml(t('card_conflict', { n: conflicts.length }))}</strong></div>
+            <button id="btnJumpConflictFromHist" class="btn btn-warning btn-sm">${escapeHtml(t('conflict_btn'))}</button>
           </div>
         `;
       }
 
       if (items.length === 0) {
-        html += '<div class="muted">暂无历史快照（每次上传覆盖或冲突裁决时会自动留存旧版）。</div>';
+        html += `<div class="muted">${escapeHtml(t('hist_empty'))}</div>`;
       } else {
         html += items.map((h) => {
           const dev = deviceBadge(h.source_device);
@@ -1228,13 +1342,13 @@
                   <span class="badge badge-dev-other">${escapeHtml(noteLabel(h.note))}</span>
                 </div>
                 <div class="row-gap">
-                  <button class="btn btn-secondary btn-sm" data-hist-download="${escapeHtml(h.filename)}" title="下载此历史快照（含 TitleID 目录，可直接供手机 Eden 导入）">⬇ 下载</button>
-                  <button class="btn btn-secondary btn-sm" data-rollback="${escapeHtml(h.filename)}">回滚到此版本</button>
+                  <button class="btn btn-secondary btn-sm" data-hist-download="${escapeHtml(h.filename)}">${escapeHtml(t('hist_download'))}</button>
+                  <button class="btn btn-secondary btn-sm" data-rollback="${escapeHtml(h.filename)}">${escapeHtml(t('hist_rollback'))}</button>
                 </div>
               </div>
               <div class="row-between small muted">
-                <span>保存于 ${escapeHtml(formatExact(h.created_at))}</span>
-                <span class="mono">${h.file_count || 0} 文件 · ${formatBytes(h.total_bytes)} · ${escapeHtml((h.content_hash || '').slice(7, 17))}</span>
+                <span>${escapeHtml(t('hist_saved_at', { time: formatExact(h.created_at) }))}</span>
+                <span class="mono">${escapeHtml(t('card_files_meta', { n: h.file_count || 0, size: formatBytes(h.total_bytes) }))} · ${escapeHtml((h.content_hash || '').slice(7, 17))}</span>
               </div>
               ${renderFileDetails(h.files)}
             </div>
@@ -1462,7 +1576,7 @@
 
     if (!active || !active.code) {
       digitsEl.textContent = '------';
-      timerEl.textContent = '未生成';
+      timerEl.textContent = t('qr_not_generated');
       revokeBtn.classList.add('hidden');
       return;
     }
@@ -1476,13 +1590,13 @@
       if (rem <= 0) {
         stopPairingCountdown();
         digitsEl.textContent = '------';
-        timerEl.textContent = '已过期，请重新生成';
+        timerEl.textContent = t('qr_expired');
         revokeBtn.classList.add('hidden');
         return;
       }
       const mm = String(Math.floor(rem / 60)).padStart(2, '0');
       const ss = String(rem % 60).padStart(2, '0');
-      timerEl.textContent = `剩余 ${mm}:${ss} · 可用 ${active.remaining_claims ?? 1} 次`;
+      timerEl.textContent = t('qr_remaining', { mm, ss, n: active.remaining_claims ?? 1 });
     };
     tick();
     pairingState.timerId = setInterval(tick, 1000);
@@ -1503,17 +1617,17 @@
     if (isPair && info) {
       $('qrImage').src = `/api/qr.svg?text=${encodeURIComponent(info.pair_uri)}${tokParam}`;
       $('qrPairSummary').innerHTML = `
-        <div class="pair-summary-row"><span>局域网主地址</span><span class="mono">${escapeHtml(info.lan_url)}</span></div>
-        <div class="pair-summary-row"><span>外网备用地址</span><span class="mono">${info.remote_url ? escapeHtml(info.remote_url) : '<span class="muted">未配置（可在 ⚙ 设置中一键填入 Tailscale）</span>'}</span></div>
-        <div class="pair-summary-row"><span>访问令牌保护</span><span>${info.has_token ? '🔒 已开启（自动包含在配对码内）' : '🔓 局域网免密模式'}</span></div>
+        <div class="pair-summary-row"><span>${escapeHtml(t('qr_lan_label'))}</span><span class="mono">${escapeHtml(info.lan_url)}</span></div>
+        <div class="pair-summary-row"><span>${escapeHtml(t('qr_remote_label'))}</span><span class="mono">${info.remote_url ? escapeHtml(info.remote_url) : `<span class="muted">${escapeHtml(t('qr_remote_unset'))}</span>`}</span></div>
+        <div class="pair-summary-row"><span>${escapeHtml(t('qr_token_label'))}</span><span>${escapeHtml(info.has_token ? t('qr_token_on') : t('qr_token_off'))}</span></div>
       `;
-      $('btnCopyPairUri').onclick = () => copyText(info.pair_uri, '已复制配对 URI（savehub://pair...）');
-      $('btnCopyPairText').onclick = () => copyText(info.pair_code_text, '已复制紧凑配对码（SHP1...）');
+      $('btnCopyPairUri').onclick = () => copyText(info.pair_uri, 'savehub://pair copied');
+      $('btnCopyPairText').onclick = () => copyText(info.pair_code_text, 'SHP1 copied');
       renderSixDigitState(info.active_code);
     } else {
       $('qrImage').src = `/api/qr.svg?text=${encodeURIComponent(lanUrl)}${tokParam}`;
       $('qrUrlText').textContent = lanUrl;
-      $('btnCopyLanUrl').onclick = () => copyText(lanUrl, '已复制局域网地址：' + lanUrl);
+      $('btnCopyLanUrl').onclick = () => copyText(lanUrl, lanUrl);
     }
   }
 
@@ -1576,7 +1690,7 @@
     const extra = $('qrExtraLinks');
     const links = [];
     if (h.public_lan_url) {
-      links.push({ label: `指定主地址: ${h.public_lan_url.replace(/^https?:\/\//, '')}`, url: h.public_lan_url });
+      links.push({ label: `${t('qr_lan_label')}: ${h.public_lan_url.replace(/^https?:\/\//, '')}`, url: h.public_lan_url });
     }
     (h.lan_addresses || []).forEach((a) => {
       if (!links.some((x) => x.url === a.url)) {
@@ -1598,21 +1712,183 @@
     await refreshPairingInfo(primary);
   });
 
+  // --- Remote Steam Deck Agent Update ---
+  async function triggerRemoteDeckUpdate(btn) {
+    const h = state.health || {};
+    const targetVer = (h.agent_meta && h.agent_meta.server_version) || h.version || '';
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = t('dev_updating_btn');
+    }
+    try {
+      const { resp, data } = await apiFetch('/api/agent/trigger-update', { method: 'POST' });
+      if (!resp.ok) {
+        toast((data && data.error) || 'Update failed', 'err');
+      } else {
+        toast(t('toast_agent_update_sent', { ver: (data && data.server_version) || targetVer }), 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  // --- Built-In Vault Backup Status & Controls ---
+  function renderBackupStatus(b) {
+    if (!b) return;
+    state.backupStatus = b;
+    $('chkBackupEnabled').checked = !!b.enabled;
+    $('cfgBackupDir').value = b.dir || '';
+    $('cfgBackupInterval').value = b.interval_hours || 24;
+    $('cfgBackupKeep').value = b.keep_count || 7;
+
+    const parts = [];
+    if (b.last_run_at) {
+      parts.push(t('backup_last_run', { time: formatExact(b.last_run_at) }));
+    } else {
+      parts.push(t('backup_never'));
+    }
+    if (b.enabled && b.next_run_at) {
+      parts.push(t('backup_next_run', { time: formatExact(b.next_run_at) }));
+    }
+    if (b.last_error) {
+      parts.push('⚠ ' + b.last_error);
+    }
+    $('backupScheduleStatus').textContent = parts.join(' · ');
+
+    const listEl = $('backupSnapshotsList');
+    const snaps = b.snapshots || [];
+    if (snaps.length === 0) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(t('backup_empty_list'))}</div>`;
+      return;
+    }
+    const tok = getAuthToken();
+    const tokParam = tok ? `?token=${encodeURIComponent(tok)}` : '';
+    listEl.innerHTML = snaps.map((snap) => `
+      <div class="backup-row">
+        <div>
+          <div class="mono" style="font-weight:600;word-break:break-all;">${escapeHtml(snap.filename)}</div>
+          <div class="muted small mono">${formatBytes(snap.size)} · ${escapeHtml(formatExact(snap.created_at))}</div>
+        </div>
+        <div class="row-gap">
+          <a class="btn btn-secondary btn-sm" href="/api/backup/snapshots/${encodeURIComponent(snap.filename)}/download${tokParam}" download>${escapeHtml(t('backup_dl'))}</a>
+          <button type="button" class="btn btn-secondary btn-sm" data-del-backup="${escapeHtml(snap.filename)}">${escapeHtml(t('backup_del'))}</button>
+        </div>
+      </div>
+    `).join('');
+
+    listEl.querySelectorAll('[data-del-backup]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.delBackup;
+        if (!confirm(t('backup_del_confirm', { name }))) return;
+        btn.disabled = true;
+        try {
+          const { resp, data } = await apiFetch(`/api/backup/snapshots/${encodeURIComponent(name)}`, { method: 'DELETE' });
+          if (resp.ok && data && data.status) {
+            renderBackupStatus(data.status);
+          } else {
+            toast((data && data.error) || 'Delete failed', 'err');
+          }
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      });
+    });
+  }
+
+  async function loadAndRenderBackupStatus() {
+    try {
+      const { resp, data } = await apiFetch('/api/backup/status');
+      if (resp.ok && data) renderBackupStatus(data);
+    } catch {}
+  }
+
+  $('btnRunBackupNow').addEventListener('click', async () => {
+    const btn = $('btnRunBackupNow');
+    btn.disabled = true;
+    try {
+      const { resp, data } = await apiFetch('/api/backup/run', { method: 'POST' });
+      if (!resp.ok) {
+        toast((data && data.error) || 'Backup failed', 'err');
+      } else {
+        if (data.status) renderBackupStatus(data.status);
+        toast(t('toast_backup_created', { file: data.snapshot.filename, size: formatBytes(data.snapshot.size) }), 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btnSaveBackupSettings').addEventListener('click', async () => {
+    const btn = $('btnSaveBackupSettings');
+    btn.disabled = true;
+    try {
+      const payload = {
+        backup_enabled: $('chkBackupEnabled').checked,
+        backup_dir: $('cfgBackupDir').value.trim(),
+        backup_interval_hours: parseInt($('cfgBackupInterval').value, 10) || 24,
+        backup_keep_count: parseInt($('cfgBackupKeep').value, 10) || 7,
+      };
+      const { resp, data } = await apiFetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        toast((data && data.error) || 'Save failed', 'err');
+        return;
+      }
+      toast(t('toast_backup_saved'), 'ok');
+      await loadAndRenderBackupStatus();
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btnTriggerDeckUpdate').addEventListener('click', () => {
+    triggerRemoteDeckUpdate($('btnTriggerDeckUpdate'));
+  });
+
   // --- Settings Modal ---
   async function loadAndRenderSettingsModal() {
     await loadHealth();
     const h = state.health || {};
     const pc = h.pc_watcher || {};
     const deck = h.deck_agent || {};
+    const targetVer = (h.agent_meta && h.agent_meta.server_version) || h.version || '';
 
     $('settingsStats').innerHTML = `
-      <div class="info-tile"><div class="info-tile-label">服务端版本</div><div class="info-tile-val mono">${escapeHtml(h.version || '-')}</div></div>
-      <div class="info-tile"><div class="info-tile-label">局域网主地址</div><div class="info-tile-val mono">${escapeHtml(h.primary_lan_url || '-')}</div></div>
-      <div class="info-tile"><div class="info-tile-label">外网备用地址</div><div class="info-tile-val mono">${escapeHtml(h.remote_url || '未配置')}</div></div>
-      <div class="info-tile"><div class="info-tile-label">Vault 路径</div><div class="info-tile-val mono">${escapeHtml(h.vault_dir || '-')}</div></div>
-      <div class="info-tile"><div class="info-tile-label">PC 本机模式</div><div class="info-tile-val">${escapeHtml(pc.message || '纯云端模式')}</div></div>
-      <div class="info-tile"><div class="info-tile-label">Steam Deck 状态</div><div class="info-tile-val">${deck.online ? `在线 (${deck.ago_seconds}s 前)` : '未在线'}</div></div>
+      <div class="info-tile"><div class="info-tile-label">${escapeHtml(t('stat_ver'))}</div><div class="info-tile-val mono">${escapeHtml(h.version || '-')}</div></div>
+      <div class="info-tile"><div class="info-tile-label">${escapeHtml(t('stat_lan'))}</div><div class="info-tile-val mono">${escapeHtml(h.primary_lan_url || '-')}</div></div>
+      <div class="info-tile"><div class="info-tile-label">${escapeHtml(t('stat_remote'))}</div><div class="info-tile-val mono">${escapeHtml(h.remote_url || t('stat_unset'))}</div></div>
+      <div class="info-tile"><div class="info-tile-label">${escapeHtml(t('stat_vault'))}</div><div class="info-tile-val mono">${escapeHtml(h.vault_dir || '-')}</div></div>
+      <div class="info-tile"><div class="info-tile-label">${escapeHtml(t('stat_pc'))}</div><div class="info-tile-val">${escapeHtml(pc.message || t('pc_pill_vault_only'))}</div></div>
+      <div class="info-tile"><div class="info-tile-label">${escapeHtml(t('stat_deck'))}</div><div class="info-tile-val">${deck.online ? escapeHtml(t('stat_online', { sec: deck.ago_seconds })) : escapeHtml(t('stat_offline'))}</div></div>
     `;
+
+    // Render Deck remote update status row
+    const updBtn = $('btnTriggerDeckUpdate');
+    if (deck.online && h.deck_agent_built) {
+      if (deck.update_available) {
+        $('deckUpdateStatus').textContent = t('deck_remote_update_avail', { cur: deck.version || '<0.4.1', target: targetVer });
+        updBtn.classList.remove('hidden');
+      } else {
+        $('deckUpdateStatus').textContent = t('deck_remote_update_ok', { ver: deck.version || targetVer });
+        updBtn.classList.add('hidden');
+      }
+    } else {
+      $('deckUpdateStatus').textContent = t('deck_remote_update_offline', { target: targetVer });
+      updBtn.classList.add('hidden');
+    }
 
     try {
       const { resp, data: cfg } = await apiFetch('/api/settings');
@@ -1621,11 +1897,11 @@
         $('cfgPublicLanUrl').value = cfg.public_lan_url || '';
         $('cfgAuthToken').value = cfg.auth_token || '';
         $('cfgAuthToken').type = 'password';
-        $('cfgPersistBadge').textContent = cfg.config_writable ? '自动写入 config.yaml' : '仅内存生效';
+        $('cfgPersistBadge').textContent = cfg.config_writable ? t('cfg_persist_yaml') : t('cfg_persist_mem');
 
         const envWarn = $('cfgEnvWarning');
         if (cfg.env_locked && cfg.env_locked.length > 0) {
-          envWarn.textContent = `ℹ️ 检测到环境变量锁定了 ${cfg.env_locked.join(', ')}（重启容器时会以环境变量为准，如需由网页持久化请移除对应环境变量）。`;
+          envWarn.textContent = `ℹ️ Env override active: ${cfg.env_locked.join(', ')}`;
           envWarn.classList.remove('hidden');
         } else {
           envWarn.classList.add('hidden');
@@ -1634,12 +1910,12 @@
         const tsPills = $('cfgTailscalePills');
         const tsList = cfg.tailscale_addresses || [];
         tsPills.innerHTML = tsList.map((a) => `
-          <button type="button" class="pill-suggest" data-fill-remote="${escapeHtml(a.url)}">⚡ 检测到本机 Tailscale：${escapeHtml(a.url)}（点此填入）</button>
+          <button type="button" class="pill-suggest" data-fill-remote="${escapeHtml(a.url)}">⚡ Tailscale: ${escapeHtml(a.url)}</button>
         `).join('');
         tsPills.querySelectorAll('[data-fill-remote]').forEach((b) => {
           b.addEventListener('click', () => {
             $('cfgRemoteUrl').value = b.dataset.fillRemote;
-            toast('已填入本机 Tailscale 地址，点击「保存设置」即可生效', 'ok');
+            toast(b.dataset.fillRemote, 'ok');
           });
         });
 
@@ -1647,7 +1923,7 @@
         const lanList = cfg.lan_addresses || [];
         lanPills.innerHTML = lanList.map((a) => `
           <button type="button" class="pill-suggest" data-fill-lan="${escapeHtml(a.url)}">${escapeHtml(a.interface)}: ${escapeHtml(a.ip)}</button>
-        `).join('') + (cfg.public_lan_url ? `<button type="button" class="pill-suggest" data-fill-lan="">恢复自动识别</button>` : '');
+        `).join('') + (cfg.public_lan_url ? `<button type="button" class="pill-suggest" data-fill-lan="">Auto</button>` : '');
         lanPills.querySelectorAll('[data-fill-lan]').forEach((b) => {
           b.addEventListener('click', () => {
             $('cfgPublicLanUrl').value = b.dataset.fillLan;
@@ -1658,12 +1934,14 @@
 
     $('deckInstallCmd').textContent = h.deck_install_cmd || '';
     $('deckBinHint').textContent = h.deck_agent_built
-      ? '✅ 已检测到 Linux 版 savehub-agent 二进制，Steam Deck 可直接执行上方命令安装。'
-      : 'ℹ️ 尚未编译 Linux 版 savehub-agent（运行 scripts/build.ps1 或使用官方 Docker/Release 包即可内置）。';
-    $('tdbStatusText').textContent = `当前已索引 ${h.titledb_count || 0} 款 Switch 游戏（支持离线检索）`;
+      ? `✅ Linux savehub-agent ready (${formatBytes(h.agent_meta ? h.agent_meta.size : 0)} · SHA ${((h.agent_meta && h.agent_meta.sha256) || '').slice(0, 10)})`
+      : 'ℹ️ Linux savehub-agent binary not found in agent-bin/';
+    $('tdbStatusText').textContent = t('tdb_indexed', { n: h.titledb_count || 0 });
 
     const tok = getAuthToken();
     $('btnExportAll').href = '/api/backup/export-all' + (tok ? `?token=${encodeURIComponent(tok)}` : '');
+
+    await loadAndRenderBackupStatus();
 
     // Load Windows Firewall status (auto-hidden cleanly on Docker/Linux servers)
     try {
@@ -1761,7 +2039,7 @@
         setAuthToken(payload.auth_token);
         connectSSE();
       }
-      toast(data && data.persisted ? '设置已保存并写入 config.yaml，立即生效 ✅' : '设置已在内存生效 ✅', 'ok');
+      toast(data && data.persisted ? t('toast_settings_saved') : t('toast_settings_saved_mem'), 'ok');
       await loadAndRenderSettingsModal();
     } catch (err) {
       toast('保存失败：' + err.message, 'err');
@@ -1831,6 +2109,150 @@
     }
   }
 
+  // --- Live Activity Drawer ---
+  function activityIcon(ev) {
+    switch (ev.action) {
+      case 'upload_created': return '✨';
+      case 'upload_updated': return '⬆️';
+      case 'download': return '⬇️';
+      case 'conflict_detected': return '⚠️';
+      case 'conflict_resolved': return '⚖️';
+      case 'rollback': return '⏪';
+      case 'game_deleted': return '🗑️';
+      case 'backup_created': return '📦';
+      case 'agent_update_triggered': return '🚀';
+      case 'agent_updated': return '🎉';
+      case 'pairing_claimed': return '🔗';
+      case 'titledb_refreshed': return '📚';
+      default: return '⚙️';
+    }
+  }
+
+  function formatActivityMessage(ev) {
+    const dev = ev.device || 'unknown';
+    const game = ev.game_name || ev.title_id || '';
+    const size = formatBytes(ev.bytes);
+    switch (ev.action) {
+      case 'upload_created':
+        return t('act_upload_created', { dev, game, rev: ev.revision || 1, size });
+      case 'upload_updated':
+        return t('act_upload_updated', { dev, game, rev: ev.revision || 1, size });
+      case 'download':
+        return t('act_download', { dev, game, rev: ev.revision || 1, size });
+      case 'conflict_detected':
+        return t('act_conflict_detected', { dev, game });
+      case 'conflict_resolved': {
+        const actLabel = ev.detail === 'keep_cloud' ? t('act_action_keep_cloud') : t('act_action_use_conflict');
+        return t('act_conflict_resolved', { game, action: actLabel, rev: ev.revision || 1 });
+      }
+      case 'rollback':
+        return t('act_rollback', { dev, game, rev: ev.revision || 1 });
+      case 'game_deleted':
+        return t('act_game_deleted', { game });
+      case 'backup_created': {
+        const [file = '', count = '0'] = (ev.detail || '').split('|');
+        return t('act_backup_created', { file, count, size });
+      }
+      case 'settings_updated':
+        return t('act_settings_updated');
+      case 'pairing_claimed':
+        return t('act_pairing_claimed', { dev });
+      case 'agent_update_triggered':
+        return t('act_agent_update_triggered', { detail: ev.detail || '' });
+      case 'agent_updated':
+        return t('act_agent_updated', { dev, detail: ev.detail || '' });
+      case 'titledb_refreshed': {
+        const [total = '0', updated = '0'] = (ev.detail || '').split('|');
+        return t('act_titledb_refreshed', { total, updated });
+      }
+      default:
+        return `${ev.action}${ev.detail ? ': ' + ev.detail : ''}`;
+    }
+  }
+
+  function updateActivityBadge() {
+    const badge = $('activityBadge');
+    if (state.activityUnread > 0) {
+      badge.textContent = state.activityUnread > 99 ? '99+' : String(state.activityUnread);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  function renderActivityList() {
+    const listEl = $('activityList');
+    if (!listEl) return;
+    const items = state.activities.filter((ev) => state.activityFilter === 'all' || ev.category === state.activityFilter);
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="muted small" style="padding:18px 4px;text-align:center;">${escapeHtml(t('activity_empty'))}</div>`;
+      return;
+    }
+    listEl.innerHTML = items.map((ev) => `
+      <div class="activity-item cat-${escapeHtml(ev.category || 'system')}">
+        <div class="activity-ico">${activityIcon(ev)}</div>
+        <div class="activity-content">
+          <div class="activity-msg">${escapeHtml(formatActivityMessage(ev))}</div>
+          <div class="activity-meta">
+            <span title="${escapeHtml(formatExact(ev.time))}">🕒 ${escapeHtml(formatRelative(ev.time))}</span>
+            ${ev.route ? routeBadgeHtml(ev.route) : ''}
+            ${ev.title_id ? `<span class="mono">${escapeHtml(ev.title_id)}</span>` : ''}
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  async function loadActivities() {
+    try {
+      const { resp, data } = await apiFetch('/api/activity?limit=200');
+      if (resp.ok && data) {
+        state.activities = data.items || [];
+        renderActivityList();
+      }
+    } catch {}
+  }
+
+  function openActivityDrawer() {
+    closeAllModals();
+    state.activityOpen = true;
+    state.activityUnread = 0;
+    updateActivityBadge();
+    $('modalBackdrop').classList.remove('hidden');
+    $('activityDrawer').classList.remove('hidden');
+    loadActivities();
+  }
+
+  $('btnActivity').addEventListener('click', openActivityDrawer);
+  $('btnClearActivity').addEventListener('click', async () => {
+    if (!confirm(t('activity_clear_confirm'))) return;
+    try {
+      await apiFetch('/api/activity', { method: 'DELETE' });
+      state.activities = [];
+      renderActivityList();
+    } catch {}
+  });
+  document.querySelectorAll('[data-act-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activityFilter = btn.dataset.actFilter;
+      document.querySelectorAll('[data-act-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderActivityList();
+    });
+  });
+
+  // --- Language Toggle (ZH / EN) ---
+  $('btnLangToggle').addEventListener('click', () => {
+    if (!i18n) return;
+    i18n.toggleLang();
+    renderHealth();
+    renderGames();
+    renderConflictBanner();
+    renderBoundDirBar();
+    renderActivityList();
+    if (!$('qrModal').classList.contains('hidden')) renderQRModalView();
+    if (!$('settingsModal').classList.contains('hidden')) loadAndRenderSettingsModal();
+  });
+
   // --- Live SSE ---
   function connectSSE() {
     if (state.sse) {
@@ -1843,8 +2265,8 @@
     state.sse = es;
 
     es.addEventListener('connected', () => {
-      $('sseDot').className = 'dot dot-ok';
-      $('sseText').textContent = '实时同步已连接';
+      state.sseState = 'connected';
+      renderSSEStatus();
     });
     es.addEventListener('game_updated', () => {
       loadGames();
@@ -1854,8 +2276,8 @@
       loadGames();
       loadHealth();
     });
-    es.addEventListener('conflict_detected', (ev) => {
-      toast('检测到新的存档冲突，请及时对比裁决', 'warn');
+    es.addEventListener('conflict_detected', () => {
+      toast(t('conflict_badge'), 'warn');
       loadGames();
       loadHealth();
     });
@@ -1865,18 +2287,52 @@
     });
     es.addEventListener('agent_heartbeat', () => {
       loadHealth();
+      if (!$('settingsModal').classList.contains('hidden')) {
+        loadAndRenderSettingsModal();
+      }
     });
     es.addEventListener('pc_status', () => {
       loadHealth();
     });
+    es.addEventListener('activity', (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        const item = parsed && parsed.data ? parsed.data : parsed;
+        if (item && item.id) {
+          state.activities = [item, ...state.activities.filter((x) => x.id !== item.id)].slice(0, 200);
+          if (state.activityOpen) {
+            renderActivityList();
+          } else {
+            state.activityUnread++;
+            updateActivityBadge();
+          }
+          if (item.action === 'agent_updated') {
+            toast(formatActivityMessage(item), 'ok');
+            loadHealth();
+          }
+        }
+      } catch {}
+    });
+    es.addEventListener('activity_cleared', () => {
+      state.activities = [];
+      state.activityUnread = 0;
+      updateActivityBadge();
+      renderActivityList();
+    });
+    es.addEventListener('backup_completed', () => {
+      if (!$('settingsModal').classList.contains('hidden')) {
+        loadAndRenderBackupStatus();
+      }
+    });
     es.onerror = () => {
-      $('sseDot').className = 'dot dot-warn';
-      $('sseText').textContent = '实时连接重连中...';
+      state.sseState = 'reconnecting';
+      renderSSEStatus();
     };
   }
 
   // --- Boot ---
   async function init() {
+    if (i18n) i18n.applyDOM();
     const savedDir = await loadDirHandle();
     if (savedDir && typeof window.showDirectoryPicker === 'function') {
       state.boundDirHandle = savedDir;
@@ -1885,6 +2341,7 @@
     renderBoundDirBar();
     await loadHealth();
     await loadGames();
+    await loadActivities();
     connectSSE();
     setInterval(loadHealth, 30000);
   }

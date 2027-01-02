@@ -28,6 +28,7 @@ ENV TZ=Asia/Shanghai \
     SAVEHUB_PORT=8765 \
     SAVEHUB_VAULT_DIR=/app/data/vault \
     SAVEHUB_LOG_DIR=/app/data/logs \
+    SAVEHUB_BACKUP_DIR=/app/data/backups \
     SAVEHUB_AGENT_BIN_DIR=/app/agent-bin \
     SAVEHUB_LOCAL_SYNC_MODE=disabled \
     SAVEHUB_MDNS_ENABLED=false \

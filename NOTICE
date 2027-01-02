@@ -1,0 +1,26 @@
+SaveHub LAN — Licensing & Legal Notice
+======================================
+
+Dual-License Structure
+----------------------
+1. Core Go server (`cmd/savehub-server`), Steam Deck / Linux background agent
+   (`cmd/savehub-agent`), core sync engine (`internal/`), embedded Web UI,
+   Docker packaging (`Dockerfile`, `docker-compose.yml`), and helper scripts
+   (`scripts/`) are licensed under the MIT License. See `LICENSE`.
+
+2. The Android emulator integration overlay under `eden-android/` (Kotlin sync
+   module and idempotent injection script) is licensed under the GNU General
+   Public License v3.0 or later (SPDX-License-Identifier: GPL-3.0-or-later) to
+   maintain full license compatibility with upstream Eden / yuzu Android.
+   See `eden-android/LICENSE`.
+
+Legal Disclaimer
+----------------
+SaveHub LAN is strictly an open-source, self-hosted save-file synchronization
+utility. This repository does NOT contain, host, distribute, or provide links
+to copyrighted game images (ROMs / NSP / XCI), decryption keys (`prod.keys` /
+`title.keys`), or Nintendo Switch system firmware.
+
+Nintendo Switch is a registered trademark of Nintendo Co., Ltd. SaveHub LAN is
+an independent open-source project not affiliated with or endorsed by Nintendo,
+Eden, or Valve.

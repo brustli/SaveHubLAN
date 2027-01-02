@@ -91,6 +91,7 @@ func main() {
 	defer cancel()
 
 	go pcWatcher.Run(ctx)
+	srv.StartBackgroundLoops(ctx)
 
 	var mdnsResp *netutil.MDNSResponder
 	if cfg.MDNS.Enabled {

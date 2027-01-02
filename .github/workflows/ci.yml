@@ -1,0 +1,42 @@
+name: CI (Test, Vet, Cross-Compile & Lint)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    name: Go Tests, Race Check, Cross-Build & Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go unit & integration tests (race detector)
+        run: go test -race -count=1 ./...
+
+      - name: Cross-compile smoke check (Windows / Linux amd64 & arm64 / Deck Agent)
+        run: |
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o /tmp/savehub-server.exe ./cmd/savehub-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/savehub-server-amd64 ./cmd/savehub-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/savehub-server-arm64 ./cmd/savehub-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/savehub-agent ./cmd/savehub-agent
+          ls -lh /tmp/savehub-*
+
+      - name: Validate shell, Web UI JavaScript, and Python scripts
+        run: |
+          bash -n internal/server/deck_toolbox.sh
+          node --check internal/web/static/i18n.js
+          node --check internal/web/static/app.js
+          python3 -m py_compile eden-android/apply_savehub.py scripts/update-titledb.py

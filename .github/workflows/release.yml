@@ -31,7 +31,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-          cache: true
+          cache: false
 
       - name: Run unit & integration tests
         run: CGO_ENABLED=0 go test -v ./...
@@ -58,7 +58,7 @@ jobs:
           cp release_out/savehub-agent-linux-amd64 release_out/win_pkg/data/agent-bin/savehub-agent
           cp internal/server/deck_toolbox.sh release_out/savehub-deck-toolbox.sh
           cp scripts/setup-firewall.ps1 scripts/backup-vault.ps1 release_out/win_pkg/scripts/
-          cp README.md README_EN.md LICENSE release_out/win_pkg/
+          cp README.md README_EN.md LICENSE NOTICE release_out/win_pkg/
           (cd release_out/win_pkg && zip -r ../SaveHubLAN-windows-amd64.zip .)
 
           cd release_out

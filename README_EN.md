@@ -5,11 +5,12 @@
 **Zero-CLI, Self-Hosted Cloud Save Sync Hub for Switch Emulators (Eden) across Windows PC / Docker NAS, Steam Deck, and Android**
 
 [![Release](https://img.shields.io/github/v/release/brustli/SaveHubLAN?label=Release&color=2563eb)](https://github.com/brustli/SaveHubLAN/releases)
+[![CI](https://github.com/brustli/SaveHubLAN/actions/workflows/ci.yml/badge.svg)](https://github.com/brustli/SaveHubLAN/actions/workflows/ci.yml)
 [![Docker](https://img.shields.io/badge/Docker-GHCR%20amd64%20%7C%20arm64-0db7ed?logo=docker&logoColor=white)](https://github.com/brustli/SaveHubLAN/pkgs/container/savehublan)
 [![Go](https://img.shields.io/badge/Go-1.22%2B%20Zero--Dep-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20GPLv3-22c55e)](LICENSE)
 
-[简体中文](README.md) | **English**
+[简体中文](README.md) | **English** | [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -37,9 +38,30 @@
 
 ---
 
+## Screenshots
+
+| English Dashboard (Multi-Device Strip + Conflict Alert + Cards) | Live Sync Activity Drawer (Real-Time SSE Feed) |
+| :---: | :---: |
+| ![SaveHub LAN Dashboard](docs/images/dashboard-en.png) | ![Live Sync Activity Drawer](docs/images/activity-drawer.png) |
+
+<details>
+<summary>Expand: QR Code & 6-Digit Temporary Pairing Modal</summary>
+
+![Device Pairing Modal](docs/images/pairing-modal.png)
+
+</details>
+
+---
+
 ## Key Features
 
-### 1. Zero-CLI Onboarding & Unified Pairing
+### 1. Zero-CLI Onboarding, Multi-Device Observability & Remote Updates
+* **Multi-Device Status Strip, Live Activity Feed & Bilingual Web UI (v0.4.1)**:
+  * Live cards for **PC / NAS**, **Steam Deck**, and **Android** displaying online/playing indicators, version tags, and active route (`Local` / `LAN` / `Tailscale`);
+  * Slide-over **Live Sync Activity Drawer** persisting the last 200 sync, conflict, backup, and update events with real-time SSE streaming and category filters;
+  * Instant 1-click **English / 中文** Web UI language switcher.
+* **1-Click Remote Steam Deck Agent Self-Update (v0.4.1)**: Detects outdated Deck agents automatically and pushes verified updates (ELF + SHA-256 check, defers safely while Eden is running, atomic binary swap + automatic `systemd --user` restart).
+* **Built-In Scheduled Full-Vault Backups (v0.4.1)**: Configure automatic rolling ZIP snapshots right from **⚙ Settings** — works identically on Windows PC and 24/7 Docker/NAS deployments with zero external scripts.
 * **Plug-and-Play Windows Server**: Download `SaveHubLAN-windows-amd64.zip`, extract, and double-click `savehub-server.exe`. Enable **Launch at Startup** and click **Configure Windows Firewall** right from the system tray (or Web UI **⚙ Settings**) to open LAN + Tailscale (`100.64.0.0/10`) access with a single UAC prompt.
 * **24/7 Multi-Arch Docker / NAS Image**: Official `ghcr.io/brustli/savehublan:latest` (`linux/amd64` + `linux/arm64`, ~18 MB, with the Linux Steam Deck agent pre-bundled). Ideal for Synology, fnOS, Unraid, Raspberry Pi, or any home server — see [docs/DOCKER_NAS_GUIDE.md](docs/DOCKER_NAS_GUIDE.md).
 * **QR Code + 6-Digit Pairing Code**: Click the **QR Code** button in the Web UI to generate a `savehub://pair` QR (carrying LAN URL, remote Tailscale URL, and auth token) alongside a **6-digit time-limited pairing code** (5-minute TTL, max 5 claims, brute-force lockout).
@@ -144,7 +166,7 @@ SaveHubLAN/
 
 ## License & Legal Disclaimer
 
-* **Dual Licensing**:
+* **Dual Licensing** (see [NOTICE](NOTICE)):
   * Core Go server, Steam Deck agent, embedded Web UI, Docker packaging, and helper scripts (everything outside `eden-android/`) are licensed under the **[MIT License](LICENSE)**.
   * Kotlin sources and injection scripts inside `eden-android/` are licensed under the **[GNU GPL v3.0 or later](eden-android/LICENSE)** for compatibility with upstream Eden / yuzu Android.
 * **Disclaimer**:

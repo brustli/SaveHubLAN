@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Steam Deck Setup Guide / Steam Deck 部署指南
+    url: https://github.com/brustli/SaveHubLAN/blob/main/docs/STEAM_DECK_EDEN_GUIDE.md
+    about: Step-by-step Steam Deck Eden & SaveHub setup guide.
+  - name: Docker & NAS Guide / NAS 容器部署指南
+    url: https://github.com/brustli/SaveHubLAN/blob/main/docs/DOCKER_NAS_GUIDE.md
+    about: 24/7 Docker deployment guide for Synology, fnOS, Unraid, and Raspberry Pi.

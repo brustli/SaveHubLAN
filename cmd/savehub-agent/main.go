@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -40,6 +41,8 @@ func main() {
 		runSyncOnce(os.Args[2:])
 	case "status":
 		runStatus(os.Args[2:])
+	case "self-update":
+		runSelfUpdate(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("savehub-agent %s\n", agent.AgentVersion)
 	default:
@@ -68,6 +71,10 @@ func runDaemon(args []string) {
 
 	ag := agent.New(cfg)
 	if err := ag.Run(ctx); err != nil {
+		if errors.Is(err, agent.ErrRestartForUpdate) {
+			log.Printf("savehub-agent updated successfully; exiting cleanly for systemd restart")
+			return
+		}
 		log.Fatalf("agent exited with error: %v", err)
 	}
 }
@@ -126,6 +133,31 @@ func runStatus(args []string) {
 	fmt.Println(string(out))
 }
 
+func runSelfUpdate(args []string) {
+	fs := flag.NewFlagSet("self-update", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultConfigPath(), "Path to agent config.yaml")
+	_ = fs.Parse(args)
+
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config %s failed: %v", *cfgPath, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	ag := agent.New(cfg)
+	updated, meta, err := ag.SelfUpdate(ctx, "")
+	if err != nil {
+		log.Fatalf("self-update failed: %v", err)
+	}
+	if !updated {
+		fmt.Printf("savehub-agent %s is already up to date (sha256=%s)\n", agent.AgentVersion, meta.SHA256)
+		return
+	}
+	fmt.Printf("savehub-agent updated to server version %s (sha256=%s). Restart service with: systemctl --user restart savehub-agent.service\n",
+		meta.ServerVersion, meta.SHA256)
+}
+
 func printUsage() {
 	fmt.Fprintf(os.Stderr, `SaveHub LAN Steam Deck Agent (%s)
 
@@ -134,6 +166,7 @@ Usage:
   savehub-agent pre-launch [--timeout 5s] -- <eden-command> [args...]
   savehub-agent sync-once [--config ...]
   savehub-agent status [--config ...]
+  savehub-agent self-update [--config ...]
   savehub-agent version
 `, agent.AgentVersion)
 }

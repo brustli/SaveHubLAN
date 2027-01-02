@@ -1,0 +1,26 @@
+name: "🎮 New Emulator Support / 新模拟器适配申请"
+description: "Request save-sync support for another emulator (3DS, PS2, PSP, Xbox 360, PC, etc.)"
+title: "[Emulator]: "
+labels: ["emulator", "enhancement"]
+body:
+  - type: input
+    id: emulator
+    attributes:
+      label: "Emulator Name & Console / 模拟器名称与主机平台"
+      placeholder: "e.g. Azahar (3DS), PCSX2 / ARMSX2 (PS2), PPSSPP (PSP)"
+    validations:
+      required: true
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: "Devices You Play On / 你需要同步的设备"
+      options:
+        - label: "Windows PC"
+        - label: "Steam Deck / Linux"
+        - label: "Android Phone / Handheld"
+        - label: "Docker / NAS Hub"
+  - type: textarea
+    id: paths
+    attributes:
+      label: "Known Save Paths or Format Notes / 已知存档路径或格式说明（可选）"
+      placeholder: "e.g. Folder memory card vs single .ps2 file, sdmc title path..."

@@ -61,9 +61,13 @@ type settingsResponse struct {
 	ConfigPath     string               `json:"config_path,omitempty"`
 	ConfigWritable bool                 `json:"config_writable"`
 	EnvLocked      []string             `json:"env_locked,omitempty"`
-	PrimaryLANURL  string               `json:"primary_lan_url"`
-	LANAddresses   []netutil.LANAddress `json:"lan_addresses"`
-	TailscaleAddrs []netutil.LANAddress `json:"tailscale_addresses"`
+	PrimaryLANURL       string               `json:"primary_lan_url"`
+	LANAddresses        []netutil.LANAddress `json:"lan_addresses"`
+	TailscaleAddrs      []netutil.LANAddress `json:"tailscale_addresses"`
+	BackupEnabled       bool                 `json:"backup_enabled"`
+	BackupDir           string               `json:"backup_dir"`
+	BackupIntervalHours int                  `json:"backup_interval_hours"`
+	BackupKeepCount     int                  `json:"backup_keep_count"`
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -72,11 +76,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		PublicLANURL *string `json:"public_lan_url"`
-		RemoteURL    *string `json:"remote_url"`
-		AuthToken    *string `json:"auth_token"`
-		DeviceName   *string `json:"device_name"`
-		MaxHistory   *int    `json:"max_history"`
+		PublicLANURL        *string `json:"public_lan_url"`
+		RemoteURL           *string `json:"remote_url"`
+		AuthToken           *string `json:"auth_token"`
+		DeviceName          *string `json:"device_name"`
+		MaxHistory          *int    `json:"max_history"`
+		BackupEnabled       *bool   `json:"backup_enabled"`
+		BackupDir           *string `json:"backup_dir"`
+		BackupIntervalHours *int    `json:"backup_interval_hours"`
+		BackupKeepCount     *int    `json:"backup_keep_count"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "请求体 JSON 格式错误")
@@ -128,6 +136,41 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		next.MaxHistory = *req.MaxHistory
 	}
+	backupChanged := false
+	if req.BackupEnabled != nil {
+		if next.Backup.Enabled != *req.BackupEnabled {
+			backupChanged = true
+		}
+		next.Backup.Enabled = *req.BackupEnabled
+	}
+	if req.BackupDir != nil {
+		d := strings.TrimSpace(*req.BackupDir)
+		if d != "" {
+			if next.Backup.Dir != d {
+				backupChanged = true
+			}
+			next.Backup.Dir = d
+		}
+	}
+	if req.BackupIntervalHours != nil {
+		if *req.BackupIntervalHours < 1 || *req.BackupIntervalHours > 720 {
+			s.mu.Unlock()
+			writeAPIError(w, http.StatusBadRequest, "INVALID_BACKUP_INTERVAL", "定时备份间隔需在 1～720 小时之间")
+			return
+		}
+		if next.Backup.IntervalHours != *req.BackupIntervalHours {
+			backupChanged = true
+		}
+		next.Backup.IntervalHours = *req.BackupIntervalHours
+	}
+	if req.BackupKeepCount != nil {
+		if *req.BackupKeepCount < 1 || *req.BackupKeepCount > 90 {
+			s.mu.Unlock()
+			writeAPIError(w, http.StatusBadRequest, "INVALID_BACKUP_KEEP", "备份保留份数需在 1～90 之间")
+			return
+		}
+		next.Backup.KeepCount = *req.BackupKeepCount
+	}
 
 	cfgPath := s.cfgPath
 	if cfgPath != "" {
@@ -160,8 +203,24 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if backupChanged {
+		s.notifyBackupConfigChanged()
+	}
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "settings_updated",
+		Device:   defaultString(next.DeviceName, "pc"),
+		Route:    classifyRequestRoute(r, ""),
+	})
 	s.notifyTrayState()
 	resp := s.buildSettingsResponse()
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "pairing_claimed",
+		Device:   extractRemoteIP(r),
+		Route:    classifyRequestRoute(r, ""),
+	})
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings":      resp,
 		"token_changed": tokenChanged,
@@ -175,6 +234,13 @@ func (s *Server) handleGenerateToken(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, "TOKEN_GEN_FAILED", err.Error())
 		return
 	}
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "pairing_claimed",
+		Device:   extractRemoteIP(r),
+		Route:    classifyRequestRoute(r, ""),
+	})
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": tok,
 	})
@@ -200,6 +266,13 @@ func (s *Server) handlePairingInfo(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	active := s.activePairingViewLocked(time.Now().UTC())
 	s.mu.Unlock()
+
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "pairing_claimed",
+		Device:   extractRemoteIP(r),
+		Route:    classifyRequestRoute(r, ""),
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"lan_url":        lanURL,
@@ -237,6 +310,13 @@ func (s *Server) handleDeletePairingCode(w http.ResponseWriter, r *http.Request)
 	s.mu.Lock()
 	s.pairing = nil
 	s.mu.Unlock()
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "pairing_claimed",
+		Device:   extractRemoteIP(r),
+		Route:    classifyRequestRoute(r, ""),
+	})
+
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }
 
@@ -293,6 +373,13 @@ func (s *Server) handleClaimPairingCode(w http.ResponseWriter, r *http.Request) 
 		lanURL = cfg.PublicLANURL
 	}
 
+	s.recordActivity(ActivityEvent{
+		Category: "system",
+		Action:   "pairing_claimed",
+		Device:   extractRemoteIP(r),
+		Route:    classifyRequestRoute(r, ""),
+	})
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"lan_url":        lanURL,
 		"remote_url":     cfg.RemoteURL,
@@ -313,6 +400,8 @@ func (s *Server) buildSettingsResponse() settingsResponse {
 		{"SAVEHUB_AUTH_TOKEN", "auth_token"},
 		{"SAVEHUB_LAN_URL", "public_lan_url"},
 		{"SAVEHUB_REMOTE_URL", "remote_url"},
+		{"SAVEHUB_BACKUP_ENABLED", "backup_enabled"},
+		{"SAVEHUB_BACKUP_DIR", "backup_dir"},
 	} {
 		if strings.TrimSpace(os.Getenv(pair[0])) != "" {
 			envLocked = append(envLocked, pair[1])
@@ -320,20 +409,24 @@ func (s *Server) buildSettingsResponse() settingsResponse {
 	}
 
 	return settingsResponse{
-		PublicLANURL:   cfg.PublicLANURL,
-		RemoteURL:      cfg.RemoteURL,
-		AuthToken:      cfg.AuthToken,
-		AuthEnabled:    cfg.AuthToken != "",
-		DeviceName:     cfg.DeviceName,
-		MaxHistory:     cfg.MaxHistory,
-		MDNSEnabled:    cfg.MDNS.Enabled,
-		MDNSHostname:   cfg.MDNS.Hostname,
-		ConfigPath:     cfgPath,
-		ConfigWritable: cfgPath != "",
-		EnvLocked:      envLocked,
-		PrimaryLANURL:  s.PrimaryLANURL(),
-		LANAddresses:   netutil.DetectPhysicalLANAddresses(cfg.Port),
-		TailscaleAddrs: netutil.DetectTailscaleAddresses(cfg.Port),
+		PublicLANURL:        cfg.PublicLANURL,
+		RemoteURL:           cfg.RemoteURL,
+		AuthToken:           cfg.AuthToken,
+		AuthEnabled:         cfg.AuthToken != "",
+		DeviceName:          cfg.DeviceName,
+		MaxHistory:          cfg.MaxHistory,
+		MDNSEnabled:         cfg.MDNS.Enabled,
+		MDNSHostname:        cfg.MDNS.Hostname,
+		ConfigPath:          cfgPath,
+		ConfigWritable:      cfgPath != "",
+		EnvLocked:           envLocked,
+		PrimaryLANURL:       s.PrimaryLANURL(),
+		LANAddresses:        netutil.DetectPhysicalLANAddresses(cfg.Port),
+		TailscaleAddrs:      netutil.DetectTailscaleAddresses(cfg.Port),
+		BackupEnabled:       cfg.Backup.Enabled,
+		BackupDir:           cfg.Backup.Dir,
+		BackupIntervalHours: cfg.Backup.IntervalHours,
+		BackupKeepCount:     cfg.Backup.KeepCount,
 	}
 }
 

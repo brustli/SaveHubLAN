@@ -25,6 +25,15 @@ type ServerConfig struct {
 	DeviceName   string          `json:"device_name"`
 	MDNS         MDNSConfig      `json:"mdns"`
 	LocalSync    LocalSyncConfig `json:"local_sync"`
+	Backup       BackupConfig    `json:"backup"`
+}
+
+// BackupConfig controls built-in scheduled full-Vault ZIP snapshots (works on Windows PC & Docker/NAS).
+type BackupConfig struct {
+	Enabled       bool   `json:"enabled"`
+	Dir           string `json:"dir"`
+	IntervalHours int    `json:"interval_hours"`
+	KeepCount     int    `json:"keep_count"`
 }
 
 // MDNSConfig controls optional LAN mDNS discovery (savehub.local).
@@ -70,6 +79,12 @@ func DefaultServerConfig(baseDir string) ServerConfig {
 			MaxBackups:  5,
 			DebounceSec: 3,
 		},
+		Backup: BackupConfig{
+			Enabled:       false,
+			Dir:           filepath.Join(baseDir, "data", "backups"),
+			IntervalHours: 24,
+			KeepCount:     7,
+		},
 	}
 }
 
@@ -106,6 +121,16 @@ func LoadOrCreateServerConfig(cfgPath, baseDir string) (ServerConfig, error) {
 	cfg.LogDir = resolvePath(baseDir, cfg.LogDir)
 	cfg.AgentBinDir = resolvePath(baseDir, cfg.AgentBinDir)
 	cfg.LocalSync.BackupDir = resolvePath(baseDir, cfg.LocalSync.BackupDir)
+	cfg.Backup.Dir = resolvePath(baseDir, cfg.Backup.Dir)
+	if cfg.Backup.Dir == "" {
+		cfg.Backup.Dir = filepath.Join(baseDir, "data", "backups")
+	}
+	if cfg.Backup.IntervalHours <= 0 {
+		cfg.Backup.IntervalHours = 24
+	}
+	if cfg.Backup.KeepCount <= 0 {
+		cfg.Backup.KeepCount = 7
+	}
 	cfg.PublicLANURL = strings.TrimRight(strings.TrimSpace(cfg.PublicLANURL), "/")
 	cfg.RemoteURL = strings.TrimRight(strings.TrimSpace(cfg.RemoteURL), "/")
 	if cfg.Port <= 0 || cfg.Port > 65535 {
@@ -173,7 +198,14 @@ func SaveServerConfigYAML(cfgPath string, cfg ServerConfig) error {
 	fmt.Fprintf(&b, "  user_id: %q\n", cfg.LocalSync.UserID)
 	fmt.Fprintf(&b, "  backup_dir: %q\n", filepath.ToSlash(cfg.LocalSync.BackupDir))
 	fmt.Fprintf(&b, "  max_backups: %d\n", cfg.LocalSync.MaxBackups)
-	fmt.Fprintf(&b, "  debounce_sec: %d\n", cfg.LocalSync.DebounceSec)
+	fmt.Fprintf(&b, "  debounce_sec: %d\n\n", cfg.LocalSync.DebounceSec)
+
+	b.WriteString("backup:\n")
+	b.WriteString("  # 服务端内置定时全库 ZIP 灾备（Windows 与 Docker/NAS 通用，无需外部脚本）\n")
+	fmt.Fprintf(&b, "  enabled: %t\n", cfg.Backup.Enabled)
+	fmt.Fprintf(&b, "  dir: %q\n", filepath.ToSlash(cfg.Backup.Dir))
+	fmt.Fprintf(&b, "  interval_hours: %d\n", cfg.Backup.IntervalHours)
+	fmt.Fprintf(&b, "  keep_count: %d\n", cfg.Backup.KeepCount)
 
 	// Write atomically via temp file + rename so concurrent readers or crashes never see a half-written config.
 	tmpPath := cfgPath + ".tmp"
@@ -231,6 +263,22 @@ func ApplyEnvOverrides(cfg *ServerConfig, baseDir string) {
 	}
 	if v := strings.TrimSpace(os.Getenv("SAVEHUB_LOCAL_SYNC_MODE")); v != "" {
 		cfg.LocalSync.Mode = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_BACKUP_ENABLED")); v != "" {
+		cfg.Backup.Enabled = parseBool(v, cfg.Backup.Enabled)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_BACKUP_DIR")); v != "" {
+		cfg.Backup.Dir = resolvePath(baseDir, v)
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_BACKUP_INTERVAL_HOURS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 720 {
+			cfg.Backup.IntervalHours = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("SAVEHUB_BACKUP_KEEP_COUNT")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 90 {
+			cfg.Backup.KeepCount = n
+		}
 	}
 }
 
@@ -317,6 +365,18 @@ func parseSimpleYAML(text string, cfg *ServerConfig) error {
 		case "local_sync.debounce_sec":
 			if n, err := strconv.Atoi(val); err == nil {
 				cfg.LocalSync.DebounceSec = n
+			}
+		case "backup.enabled":
+			cfg.Backup.Enabled = parseBool(val, cfg.Backup.Enabled)
+		case "backup.dir":
+			cfg.Backup.Dir = val
+		case "backup.interval_hours":
+			if n, err := strconv.Atoi(val); err == nil {
+				cfg.Backup.IntervalHours = n
+			}
+		case "backup.keep_count":
+			if n, err := strconv.Atoi(val); err == nil {
+				cfg.Backup.KeepCount = n
 			}
 		}
 	}

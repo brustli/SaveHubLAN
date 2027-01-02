@@ -1,0 +1,37 @@
+name: "🐛 Bug Report / 问题反馈"
+description: "Report a sync bug, pairing issue, or UI error / 反馈同步故障、配对问题或界面异常"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Affected Component / 涉及端"
+      options:
+        - "Windows PC Server (savehub-server.exe)"
+        - "Docker / NAS Server (ghcr.io/brustli/savehublan)"
+        - "Steam Deck Agent (savehub-agent / Toolbox)"
+        - "Android Eden SaveHub APK"
+        - "Web UI / PWA"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "SaveHub LAN Version / 版本号"
+      placeholder: "e.g. v0.4.1"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: "What happened? / 问题描述与复现步骤"
+      placeholder: "Describe the steps and expected vs actual behavior..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Relevant Logs / 相关日志（请隐藏 auth_token）"
+      render: shell
+      placeholder: "Paste excerpts from data/logs/server.log or journalctl --user -u savehub-agent -n 50"

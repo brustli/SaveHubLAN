@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,7 +20,7 @@ import (
 	"savehub/internal/ziputil"
 )
 
-const AgentVersion = "0.4.0"
+const AgentVersion = "0.4.1"
 
 type persistedState struct {
 	Games map[string]string `json:"games"` // TitleID -> last_synced_hash
@@ -33,15 +35,20 @@ type Agent struct {
 	statePath  string
 	backupRoot string
 	hostname   string
+	selfExePath string
+	selfSHA256  string
 
-	syncMu         sync.Mutex // Serializes reconcile/push/pull operations cleanly
-	mu             sync.RWMutex
-	lastSynced     map[string]string
-	lastSeenDisk   map[string]string
-	dirtySince     map[string]time.Time
+	syncMu           sync.Mutex // Serializes reconcile/push/pull operations cleanly
+	mu               sync.RWMutex
+	lastSynced       map[string]string
+	lastSeenDisk     map[string]string
+	dirtySince       map[string]time.Time
 	conflictedHash   map[string]string // Suppresses duplicate conflict upload spam
 	pendingPull      map[string]bool
 	pendingReconcile bool
+	pendingUpdate    bool
+	restartForUpdate bool
+	restartCancel    context.CancelFunc
 	edenRunning      bool
 	wakeCh           chan struct{}
 }
@@ -53,14 +60,19 @@ func New(cfg Config) *Agent {
 		UserID:   cfg.UserID,
 	})
 	hn, _ := os.Hostname()
+	exePath, exeSHA := resolveSelfBinary()
+	cli := NewClientWithFallback(cfg.ServerURL, cfg.FallbackServerURL, cfg.AuthToken)
+	cli.SetDeviceName(cfg.DeviceName)
 	a := &Agent{
 		cfg:            cfg,
-		client:         NewClientWithFallback(cfg.ServerURL, cfg.FallbackServerURL, cfg.AuthToken),
+		client:         cli,
 		eden:           adp,
 		isRunning:      adp.IsRunning,
 		statePath:      filepath.Join(cfg.StateDir, "state.json"),
 		backupRoot:     filepath.Join(cfg.StateDir, "local_backups"),
 		hostname:       hn,
+		selfExePath:    exePath,
+		selfSHA256:     exeSHA,
 		lastSynced:     make(map[string]string),
 		lastSeenDisk:   make(map[string]string),
 		dirtySince:     make(map[string]time.Time),
@@ -89,6 +101,8 @@ type StatusReport struct {
 	LocalGames        int    `json:"local_games"`
 	EdenRunning       bool   `json:"eden_running"`
 	ServerOnline      bool   `json:"server_online"`
+	BinarySHA256      string `json:"binary_sha256,omitempty"`
+	UpdateAvailable   bool   `json:"update_available,omitempty"`
 	Error             string `json:"error,omitempty"`
 }
 
@@ -99,6 +113,7 @@ func (a *Agent) ProbeStatus(ctx context.Context) StatusReport {
 		ServerURL:         a.cfg.ServerURL,
 		FallbackServerURL: a.cfg.FallbackServerURL,
 		DeviceName:        a.cfg.DeviceName,
+		BinarySHA256:      a.selfSHA256,
 	}
 	if sr, err := a.eden.DetectSaveRoot(); err == nil {
 		rep.SaveRoot = sr
@@ -115,6 +130,9 @@ func (a *Agent) ProbeStatus(ctx context.Context) StatusReport {
 	if _, err := a.client.ListGames(probeCtx); err == nil {
 		rep.ServerOnline = true
 		rep.ActiveServerURL = a.client.ActiveURL()
+		if meta, mErr := a.client.FetchAgentMeta(probeCtx); mErr == nil && meta.Available && meta.SHA256 != "" && a.selfSHA256 != "" {
+			rep.UpdateAvailable = !strings.EqualFold(meta.SHA256, a.selfSHA256)
+		}
 	}
 	return rep
 }
@@ -122,6 +140,14 @@ func (a *Agent) ProbeStatus(ctx context.Context) StatusReport {
 // Run starts the full Steam Deck background daemon: IPC listener, wake detector,
 // heartbeat loop, SSE pull listener, and Eden process-lock / exit-to-push monitor.
 func (a *Agent) Run(ctx context.Context) error {
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	a.mu.Lock()
+	a.restartCancel = runCancel
+	a.restartForUpdate = false
+	a.mu.Unlock()
+
 	log.Printf("=== SaveHub LAN Agent %s starting (server=%s, device=%s) ===",
 		AgentVersion, a.cfg.ServerURL, a.cfg.DeviceName)
 
@@ -132,37 +158,44 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	// Start local UNIX socket IPC for optional SRM `pre-launch` sync wrapper.
-	stopIPC := startIPCServer(ctx, a.cfg.IPCSocket, func(reqCtx context.Context) string {
+	stopIPC := startIPCServer(runCtx, a.cfg.IPCSocket, func(reqCtx context.Context) string {
 		return a.HandlePreLaunchSync(reqCtx)
 	})
 	defer stopIPC()
 
 	// Initial heartbeat + full startup reconcile.
-	a.sendHeartbeat(ctx)
-	a.Reconcile(ctx)
+	a.sendHeartbeat(runCtx)
+	a.Reconcile(runCtx)
 
 	var wg sync.WaitGroup
 	wg.Add(4)
 
 	go func() {
 		defer wg.Done()
-		a.runWakeDetector(ctx)
+		a.runWakeDetector(runCtx)
 	}()
 	go func() {
 		defer wg.Done()
-		a.runHeartbeatLoop(ctx)
+		a.runHeartbeatLoop(runCtx)
 	}()
 	go func() {
 		defer wg.Done()
-		a.runSSELoop(ctx)
+		a.runSSELoop(runCtx)
 	}()
 	go func() {
 		defer wg.Done()
-		a.runProcessAndDiskLoop(ctx)
+		a.runProcessAndDiskLoop(runCtx)
 	}()
 
-	<-ctx.Done()
+	<-runCtx.Done()
 	wg.Wait()
+
+	a.mu.RLock()
+	restarting := a.restartForUpdate
+	a.mu.RUnlock()
+	if restarting {
+		return ErrRestartForUpdate
+	}
 	return nil
 }
 
@@ -298,14 +331,20 @@ func (a *Agent) sendHeartbeat(ctx context.Context) {
 	saveRoot, _ := a.eden.DetectSaveRoot()
 	a.mu.RLock()
 	syncedCount := len(a.lastSynced)
+	binSHA := a.selfSHA256
 	a.mu.RUnlock()
 
 	err := a.client.SendHeartbeat(hbCtx, HeartbeatPayload{
-		DeviceName:  a.cfg.DeviceName,
-		Hostname:    a.hostname,
-		EdenRunning: running,
-		SaveRoot:    saveRoot,
-		SyncedGames: syncedCount,
+		DeviceName:   a.cfg.DeviceName,
+		Hostname:     a.hostname,
+		Version:      AgentVersion,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		ActiveURL:    a.client.ActiveURL(),
+		BinarySHA256: binSHA,
+		EdenRunning:  running,
+		SaveRoot:     saveRoot,
+		SyncedGames:  syncedCount,
 	})
 	if err != nil {
 		// Quiet on offline Steam Deck travel; debug logged only occasionally.
@@ -366,6 +405,7 @@ func (a *Agent) handleSSEEvent(ctx context.Context, msg SSEMessage) {
 	switch msg.Event {
 	case "connected":
 		log.Printf("[agent] SSE connected to %s; running reconciliation", a.client.ActiveURL())
+		go a.sendHeartbeat(ctx)
 		go a.Reconcile(ctx)
 
 	case "game_updated", "conflict_resolved":
@@ -402,6 +442,17 @@ func (a *Agent) handleSSEEvent(ctx context.Context, msg SSEMessage) {
 			defer a.syncMu.Unlock()
 			a.pullGameLocked(ctx, g)
 		}()
+
+	case "agent_update_requested":
+		var envelope struct {
+			Data struct {
+				ServerVersion string `json:"server_version"`
+				SHA256        string `json:"sha256"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(msg.Data), &envelope)
+		log.Printf("[agent] received remote self-update request (target=%s)", envelope.Data.ServerVersion)
+		go a.performRemoteUpdate(ctx, envelope.Data.SHA256)
 	}
 }
 
@@ -441,6 +492,12 @@ func (a *Agent) runProcessAndDiskLoop(ctx context.Context) {
 				exitSyncAt = time.Time{}
 				a.Reconcile(ctx)
 				a.flushPendingPulls(ctx)
+				a.mu.RLock()
+				needUpd := a.pendingUpdate
+				a.mu.RUnlock()
+				if needUpd {
+					go a.performRemoteUpdate(ctx, "")
+				}
 			}
 
 		case <-scanTicker.C:

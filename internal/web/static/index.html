@@ -32,13 +32,20 @@
         <div id="pcPill" class="status-pill pill-info hide-xs" title="PC 本机同步状态">
           <span id="pcPillText">PC: 纯云端模式</span>
         </div>
-        <button id="btnQR" class="icon-btn" title="手机扫码访问" aria-label="扫码">
+        <button id="btnActivity" class="icon-btn icon-btn-rel" data-i18n-title="btn_activity_title" title="实时同步流水" aria-label="同步流水">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+          </svg>
+          <span id="activityBadge" class="icon-badge hidden">0</span>
+        </button>
+        <button id="btnLangToggle" class="icon-btn lang-btn" data-i18n="btn_lang_label" data-i18n-title="btn_lang_title" title="Switch to English" aria-label="Language">EN</button>
+        <button id="btnQR" class="icon-btn" data-i18n-title="btn_qr_title" title="设备配对与扫码直连" aria-label="扫码">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
             <rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2M20 14h1"/>
           </svg>
         </button>
-        <button id="btnSettings" class="icon-btn" title="设置与备份工具" aria-label="设置">
+        <button id="btnSettings" class="icon-btn" data-i18n-title="btn_settings_title" title="设置与备份工具" aria-label="设置">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -51,22 +58,25 @@
   <main class="container main-content">
     <!-- Auth Banner (only shown if server requires auth_token) -->
     <section id="authCard" class="card auth-card hidden">
-      <h2>需要访问令牌</h2>
-      <p class="muted">此服务端已开启 <code>auth_token</code> 保护，请输入令牌继续访问。</p>
+      <h2 data-i18n="auth_title">需要访问令牌</h2>
+      <p class="muted" data-i18n-html="auth_desc">此服务端已开启 <code>auth_token</code> 保护，请输入令牌继续访问。</p>
       <div class="row-gap">
-        <input id="authTokenInput" type="password" class="input" placeholder="输入 auth_token" />
-        <button id="btnSaveAuth" class="btn btn-primary">确认登录</button>
+        <input id="authTokenInput" type="password" class="input" data-i18n-placeholder="auth_placeholder" placeholder="输入 auth_token" />
+        <button id="btnSaveAuth" class="btn btn-primary" data-i18n="auth_submit">确认登录</button>
       </div>
     </section>
 
     <!-- Conflict Pinned Alert Banner -->
     <section id="conflictBanner" class="conflict-banner hidden">
       <div class="conflict-banner-body">
-        <div class="conflict-badge">⚠ 检测到存档冲突</div>
+        <div class="conflict-badge" data-i18n="conflict_badge">⚠ 检测到存档冲突</div>
         <div id="conflictBannerText" class="conflict-banner-text"></div>
       </div>
-      <button id="btnOpenFirstConflict" class="btn btn-warning">立即对比裁决</button>
+      <button id="btnOpenFirstConflict" class="btn btn-warning" data-i18n="conflict_btn">立即对比裁决</button>
     </section>
+
+    <!-- Multi-Device Status Strip -->
+    <section id="devicesStrip" class="devices-strip hidden"></section>
 
     <!-- Hero One-Click Android Eden ZIP Upload -->
     <section id="dropZone" class="dropzone">
@@ -74,13 +84,13 @@
       <div class="dropzone-left">
         <div class="dropzone-icon">📦</div>
         <div>
-          <div class="dropzone-title">一键导入手机 Eden 存档 ZIP（支持多选批量）</div>
-          <div class="dropzone-desc">选择或拖入手机 Eden 导出的压缩包，自动识别 16 位 TitleID 与中文名建档/更新，无需手填</div>
+          <div class="dropzone-title" data-i18n="dropzone_title">一键导入手机 Eden 存档 ZIP（支持多选批量）</div>
+          <div class="dropzone-desc" data-i18n="dropzone_desc">选择或拖入手机 Eden 导出的压缩包，自动识别 16 位 TitleID 与中文名建档/更新，无需手填</div>
         </div>
       </div>
       <div class="dropzone-actions">
-        <button id="btnAutoUpload" class="btn btn-primary btn-lg">选择 ZIP 上传</button>
-        <button id="btnBindDir" class="btn btn-secondary btn-lg" title="绑定本地固定目录，上传读取与下载保存共用此目录">📂 绑定上传/下载目录</button>
+        <button id="btnAutoUpload" class="btn btn-primary btn-lg" data-i18n="btn_auto_upload">选择 ZIP 上传</button>
+        <button id="btnBindDir" class="btn btn-secondary btn-lg" data-i18n="btn_bind_dir" title="绑定本地固定目录，上传读取与下载保存共用此目录">📂 绑定上传/下载目录</button>
       </div>
     </section>
 
@@ -93,9 +103,9 @@
           <span id="boundDirHint" class="muted small">下载自动直写并清理旧云端包 · 扫描自动区分 Eden 导出包</span>
         </div>
         <div class="row-gap">
-          <button id="btnScanBoundDir" class="btn btn-primary btn-sm">🔍 扫描目录 ZIP</button>
-          <button id="btnRebindDir" class="btn btn-secondary btn-sm">更换目录</button>
-          <button id="btnUnbindDir" class="btn btn-secondary btn-sm">解绑</button>
+          <button id="btnScanBoundDir" class="btn btn-primary btn-sm" data-i18n="bound_scan_btn">🔍 扫描目录 ZIP</button>
+          <button id="btnRebindDir" class="btn btn-secondary btn-sm" data-i18n="bound_rebind">更换目录</button>
+          <button id="btnUnbindDir" class="btn btn-secondary btn-sm" data-i18n="bound_unbind">解绑</button>
         </div>
       </div>
       <div id="boundDirList" class="bound-dir-list hidden"></div>
@@ -107,18 +117,18 @@
         <svg class="search-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
         </svg>
-        <input id="searchInput" type="search" class="input search-input" placeholder="搜索中文名 / 英文名 / TitleID..." />
+        <input id="searchInput" type="search" class="input search-input" data-i18n-placeholder="search_placeholder" placeholder="搜索中文名 / 英文名 / TitleID..." />
       </div>
       <div class="toolbar-right">
         <label class="toggle-chip">
           <input id="chkIgnored" type="checkbox" />
-          <span>含已忽略</span>
+          <span data-i18n="filter_ignored">含已忽略</span>
         </label>
         <label class="toggle-chip">
           <input id="chkArchived" type="checkbox" />
-          <span>含已归档</span>
+          <span data-i18n="filter_archived">含已归档</span>
         </label>
-        <button id="btnManualAdd" class="btn btn-secondary">+ 手动添加</button>
+        <button id="btnManualAdd" class="btn btn-secondary" data-i18n="btn_manual_add">+ 手动添加</button>
       </div>
     </section>
 
@@ -128,11 +138,11 @@
     <!-- Empty State -->
     <section id="emptyState" class="empty-state hidden">
       <div class="empty-emoji">🎮</div>
-      <h3>云端存档库还是空的</h3>
-      <p class="muted">把手机 Eden 导出的存档 ZIP 拖进上方区域，或等 Steam Deck 退出游戏后自动同步入库。</p>
+      <h3 data-i18n="empty_title">云端存档库还是空的</h3>
+      <p class="muted" data-i18n="empty_desc">把手机 Eden 导出的存档 ZIP 拖进上方区域，或等 Steam Deck 退出游戏后自动同步入库。</p>
       <div class="row-gap center">
-        <button id="btnEmptyUpload" class="btn btn-primary">导入第一个存档 ZIP</button>
-        <button id="btnEmptyManual" class="btn btn-secondary">通过游戏名手动建档</button>
+        <button id="btnEmptyUpload" class="btn btn-primary" data-i18n="empty_upload">导入第一个存档 ZIP</button>
+        <button id="btnEmptyManual" class="btn btn-secondary" data-i18n="empty_manual">通过游戏名手动建档</button>
       </div>
     </section>
   </main>
@@ -170,45 +180,45 @@
   <!-- Manual Add Game Modal -->
   <div id="manualModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
-      <h3>手动添加游戏</h3>
+      <h3 data-i18n="modal_manual_title">手动添加游戏</h3>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label>检索离线 TitleDB 自动回填（中/英文名或 ID）</label>
-        <input id="tdbSearchInput" type="text" class="input" placeholder="例如：异界锁链 / 塞尔达 / ASTRAL" autocomplete="off" />
+        <label data-i18n="manual_search_label">检索离线 TitleDB 自动回填（中/英文名或 ID）</label>
+        <input id="tdbSearchInput" type="text" class="input" data-i18n-placeholder="manual_search_placeholder" placeholder="例如：异界锁链 / 塞尔达 / ASTRAL" autocomplete="off" />
         <div id="tdbSuggestions" class="suggestions hidden"></div>
       </div>
       <div class="form-group">
-        <label>16 位 TitleID（必填）</label>
+        <label data-i18n="manual_tid_label">16 位 TitleID（必填）</label>
         <input id="manualTitleID" type="text" class="input mono" placeholder="01007300020FA000" maxlength="16" />
       </div>
       <div class="form-group">
-        <label>自定义别名（可选，留空默认使用 TitleDB 名称）</label>
-        <input id="manualAlias" type="text" class="input" placeholder="如：异界锁链（二周目）" />
+        <label data-i18n="manual_alias_label">自定义别名（可选，留空默认使用 TitleDB 名称）</label>
+        <input id="manualAlias" type="text" class="input" data-i18n-placeholder="manual_alias_placeholder" placeholder="如：异界锁链（二周目）" />
       </div>
       <div class="form-group">
-        <label>初始存档 ZIP（可选，支持平铺或含 TitleID 外壳）</label>
+        <label data-i18n="manual_zip_label">初始存档 ZIP（可选，支持平铺或含 TitleID 外壳）</label>
         <input id="manualZipFile" type="file" accept=".zip,application/zip" class="input" />
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-secondary" data-close>取消</button>
-      <button id="btnSubmitManual" class="btn btn-primary">确认入库</button>
+      <button class="btn btn-secondary" data-close data-i18n="modal_cancel">取消</button>
+      <button id="btnSubmitManual" class="btn btn-primary" data-i18n="manual_submit">确认入库</button>
     </div>
   </div>
 
   <!-- Upload Confirmation Modal (when phone browser has no prior localStorage baseline) -->
   <div id="uploadConfirmModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
-      <h3>上传覆盖前安全确认</h3>
+      <h3 data-i18n="modal_confirm_upload_title">上传覆盖前安全确认</h3>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body" id="uploadConfirmBody"></div>
     <div class="modal-footer">
-      <button class="btn btn-secondary" data-close>取消</button>
-      <button id="btnConfirmAsConflict" class="btn btn-warning">作为冲突提交比对（推荐）</button>
-      <button id="btnConfirmForce" class="btn btn-danger">确认直接覆盖云端</button>
+      <button class="btn btn-secondary" data-close data-i18n="modal_cancel">取消</button>
+      <button id="btnConfirmAsConflict" class="btn btn-warning" data-i18n="confirm_as_conflict">作为冲突提交比对（推荐）</button>
+      <button id="btnConfirmForce" class="btn btn-danger" data-i18n="confirm_force">确认直接覆盖云端</button>
     </div>
   </div>
 
@@ -216,15 +226,15 @@
   <div id="qrModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
       <div>
-        <h3>设备配对与扫码直连</h3>
-        <div class="muted small">支持一键扫码配置客户端，或使用 6 位临时配对码免手打令牌</div>
+        <h3 data-i18n="qr_title">设备配对与扫码直连</h3>
+        <div class="muted small" data-i18n="qr_sub">支持一键扫码配置客户端，或使用 6 位临时配对码免手打令牌</div>
       </div>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body qr-body">
       <div class="qr-tabs" role="tablist">
-        <button id="tabQrPair" class="qr-tab active" data-qr-mode="pair">📱 客户端扫码配对（推荐）</button>
-        <button id="tabQrWeb" class="qr-tab" data-qr-mode="web">🌐 手机浏览器访问（PWA）</button>
+        <button id="tabQrPair" class="qr-tab active" data-qr-mode="pair" data-i18n="qr_tab_pair">📱 客户端扫码配对（推荐）</button>
+        <button id="tabQrWeb" class="qr-tab" data-qr-mode="web" data-i18n="qr_tab_web">🌐 手机浏览器访问（PWA）</button>
       </div>
 
       <div id="qrExtraLinks" class="qr-extra"></div>
@@ -237,28 +247,28 @@
         <div id="qrPairPanel" class="qr-side-panel">
           <div id="qrPairSummary" class="pair-summary"></div>
           <div class="row-gap">
-            <button id="btnCopyPairUri" class="btn btn-primary btn-sm">复制配对串</button>
-            <button id="btnCopyPairText" class="btn btn-secondary btn-sm">复制紧凑配对码 (SHP1)</button>
+            <button id="btnCopyPairUri" class="btn btn-primary btn-sm" data-i18n="qr_copy_uri">复制配对串</button>
+            <button id="btnCopyPairText" class="btn btn-secondary btn-sm" data-i18n="qr_copy_shp1">复制紧凑配对码 (SHP1)</button>
           </div>
 
           <div class="pair-code-box">
             <div class="row-between">
-              <span class="small"><strong>🔑 6 位临时配对码</strong>（供 Steam Deck / 手机免输长令牌）</span>
+              <span class="small"><strong data-i18n="qr_six_title">🔑 6 位临时配对码</strong><span data-i18n="qr_six_sub">（供 Steam Deck / 手机免输长令牌）</span></span>
               <span id="pairCodeTimer" class="muted small mono"></span>
             </div>
             <div id="pairDigitsDisplay" class="pair-digits mono">------</div>
             <div class="row-gap">
-              <button id="btnGenSixCode" class="btn btn-primary btn-sm">生成 6 位配对码（5 分钟有效）</button>
-              <button id="btnRevokeSixCode" class="btn btn-secondary btn-sm hidden">立即作废</button>
+              <button id="btnGenSixCode" class="btn btn-primary btn-sm" data-i18n="qr_gen_six">生成 6 位配对码（5 分钟有效）</button>
+              <button id="btnRevokeSixCode" class="btn btn-secondary btn-sm hidden" data-i18n="qr_revoke_six">立即作废</button>
             </div>
           </div>
         </div>
 
         <div id="qrWebPanel" class="qr-side-panel hidden">
           <div id="qrUrlText" class="mono qr-url"></div>
-          <p class="muted small">Android 浏览器扫码打开后，点击右上角菜单「添加到主屏幕」即可作为轻应用管理全平台存档与冲突。</p>
+          <p class="muted small" data-i18n="qr_web_hint">Android 浏览器扫码打开后，点击右上角菜单「添加到主屏幕」即可作为轻应用管理全平台存档与冲突。</p>
           <div class="row-gap">
-            <button id="btnCopyLanUrl" class="btn btn-primary">复制局域网地址</button>
+            <button id="btnCopyLanUrl" class="btn btn-primary" data-i18n="qr_copy_lan">复制局域网地址</button>
           </div>
         </div>
       </div>
@@ -268,7 +278,7 @@
   <!-- Settings & Tools Modal -->
   <div id="settingsModal" class="modal modal-wide hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
-      <h3>服务端设置、Steam Deck 安装与备份工具</h3>
+      <h3 data-i18n="settings_title">服务端设置、Steam Deck 与自动备份</h3>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body settings-body">
@@ -276,101 +286,154 @@
 
       <div class="settings-section">
         <div class="row-between">
-          <h4>网络地址与安全设置（可视化保存，免手改配置文件）</h4>
-          <span id="cfgPersistBadge" class="badge badge-synced">自动写入 config.yaml</span>
+          <h4 data-i18n="sec_net_title">网络地址与安全设置（可视化保存，免手改配置文件）</h4>
+          <span id="cfgPersistBadge" class="badge badge-synced" data-i18n="cfg_persist_yaml">自动写入 config.yaml</span>
         </div>
         <div id="cfgEnvWarning" class="small muted hidden"></div>
 
         <div class="settings-form-grid">
           <div class="form-group">
-            <label for="cfgRemoteUrl">外网备用地址（Tailscale / ZeroTier / DDNS，选填）</label>
-            <input id="cfgRemoteUrl" type="url" class="input mono" placeholder="例如：http://100.64.x.y:8765" />
+            <label for="cfgRemoteUrl" data-i18n="cfg_remote_label">外网备用地址（Tailscale / ZeroTier / DDNS，选填）</label>
+            <input id="cfgRemoteUrl" type="url" class="input mono" placeholder="http://100.64.x.y:8765" />
             <div id="cfgTailscalePills" class="row-gap"></div>
           </div>
 
           <div class="form-group">
-            <label for="cfgPublicLanUrl">局域网主地址覆写（Docker 桥接 / NAS 推荐填宿主机 IP，平时留空自动识别）</label>
-            <input id="cfgPublicLanUrl" type="url" class="input mono" placeholder="留空自动识别物理网卡，例如：http://192.168.0.101:8765" />
+            <label for="cfgPublicLanUrl" data-i18n="cfg_lan_label">局域网主地址覆写（Docker 桥接 / NAS 推荐填宿主机 IP，平时留空自动识别）</label>
+            <input id="cfgPublicLanUrl" type="url" class="input mono" placeholder="http://192.168.0.101:8765" />
             <div id="cfgLanPills" class="row-gap"></div>
           </div>
 
           <div class="form-group">
-            <label for="cfgAuthToken">访问令牌 auth_token（开启外网同步强烈建议启用；留空为局域网免密）</label>
+            <label for="cfgAuthToken" data-i18n="cfg_token_label">访问令牌 auth_token（开启外网同步强烈建议启用；留空为局域网免密）</label>
             <div class="input-action-row">
-              <input id="cfgAuthToken" type="password" class="input mono" placeholder="留空免密，或至少 6 位字符" autocomplete="off" />
-              <button id="btnToggleCfgToken" type="button" class="btn btn-secondary btn-sm" title="显示/隐藏令牌">👁</button>
-              <button id="btnGenStrongToken" type="button" class="btn btn-secondary btn-sm">🎲 随机强令牌</button>
-              <button id="btnClearCfgToken" type="button" class="btn btn-secondary btn-sm">清空</button>
+              <input id="cfgAuthToken" type="password" class="input mono" data-i18n-placeholder="cfg_token_placeholder" placeholder="留空免密，或至少 6 位字符" autocomplete="off" />
+              <button id="btnToggleCfgToken" type="button" class="btn btn-secondary btn-sm" title="Show/Hide">👁</button>
+              <button id="btnGenStrongToken" type="button" class="btn btn-secondary btn-sm" data-i18n="btn_gen_token">🎲 随机强令牌</button>
+              <button id="btnClearCfgToken" type="button" class="btn btn-secondary btn-sm" data-i18n="btn_clear_token">清空</button>
             </div>
           </div>
         </div>
 
         <div class="row-between">
-          <span class="muted small">保存后立即生效，配对二维码、Steam Deck 一键安装命令与当前浏览器登录态会自动同步更新。</span>
-          <button id="btnSaveServerSettings" class="btn btn-primary btn-sm">💾 保存设置</button>
+          <span class="muted small" data-i18n="cfg_save_hint">保存后立即生效，配对二维码、Steam Deck 一键安装命令与当前浏览器登录态会自动同步更新。</span>
+          <button id="btnSaveServerSettings" class="btn btn-primary btn-sm" data-i18n="btn_save_settings">💾 保存网络与安全设置</button>
         </div>
       </div>
 
       <div id="firewallSection" class="settings-section hidden">
         <div class="row-between">
-          <h4>🛡 Windows 防火墙一键放行（免开 PowerShell）</h4>
+          <h4 data-i18n="sec_fw_title">🛡 Windows 防火墙一键放行（免开 PowerShell）</h4>
           <div id="firewallBadges" class="row-gap"></div>
         </div>
         <div class="row-between">
-          <div id="firewallStatusText" class="muted small">正在检测 Windows 防火墙规则...</div>
-          <button id="btnApplyFirewall" class="btn btn-primary btn-sm">🛡 一键放行局域网 + Tailscale</button>
+          <div id="firewallStatusText" class="muted small">...</div>
+          <button id="btnApplyFirewall" class="btn btn-primary btn-sm" data-i18n="btn_apply_fw">🛡 一键放行局域网 + Tailscale</button>
         </div>
       </div>
 
       <div class="settings-section">
         <div class="row-between">
-          <h4>🎮 Steam Deck 图形化双击安装工具箱（推荐，零命令行）</h4>
-          <a id="btnDownloadDeckToolbox" href="/downloads/SaveHub-Deck-Toolbox.desktop" class="btn btn-primary btn-sm">⬇ 下载双击安装器 (.desktop)</a>
+          <h4 data-i18n="sec_deck_title">🎮 Steam Deck 图形化双击安装工具箱 & 远程升级</h4>
+          <a id="btnDownloadDeckToolbox" href="/downloads/SaveHub-Deck-Toolbox.desktop" class="btn btn-primary btn-sm" data-i18n="btn_dl_toolbox">⬇ 下载双击安装器 (.desktop)</a>
         </div>
-        <p class="muted small">在 Steam Deck 桌面浏览器打开本页下载 <code>SaveHub-Deck-Toolbox.desktop</code> 后直接双击运行，内置图形向导支持：① 6 位配对码一键装代理 ② SRM / 免 SRM 防抢跑包装器 ③ 免 Git 持久化开机自启 Tailscale 外网通道安装。</p>
+        <p class="muted small" data-i18n-html="deck_toolbox_desc">在 Steam Deck 桌面浏览器打开本页下载 <code>SaveHub-Deck-Toolbox.desktop</code> 后直接双击运行，内置图形向导支持：① 6 位配对码一键装代理 ② SRM / 免 SRM 防抢跑包装器 ③ 免 Git 持久化开机自启 Tailscale 外网通道安装。</p>
+        <div id="deckUpdateRow" class="deck-update-box">
+          <div id="deckUpdateStatus" class="small muted"></div>
+          <button id="btnTriggerDeckUpdate" type="button" class="btn btn-warning btn-sm hidden" data-i18n="deck_remote_update_btn">🚀 一键远程升级 Deck 代理</button>
+        </div>
         <div id="deckBinHint" class="small muted"></div>
         <details class="bound-cloud-details">
-          <summary>💻 极客 / SSH 模式：查看 Konsole 一行终端安装命令</summary>
+          <summary data-i18n="deck_cli_summary">💻 极客 / SSH 模式：查看 Konsole 一行终端安装命令</summary>
           <div class="code-copy-box" style="margin-top:6px;">
             <code id="deckInstallCmd">curl --noproxy '*' -sSL ...</code>
-            <button id="btnCopyDeckCmd" class="btn btn-secondary btn-sm">复制</button>
+            <button id="btnCopyDeckCmd" class="btn btn-secondary btn-sm" data-i18n="btn_copy">复制</button>
           </div>
         </details>
       </div>
 
       <div class="settings-section">
-        <h4>离线游戏名库（TitleDB）</h4>
+        <h4 data-i18n="sec_tdb_title">离线游戏名库（TitleDB）</h4>
         <div class="row-between">
-          <div id="tdbStatusText" class="muted small">已加载离线游戏库</div>
-          <button id="btnRefreshTitleDB" class="btn btn-secondary btn-sm">在线更新 TitleDB</button>
+          <div id="tdbStatusText" class="muted small">...</div>
+          <button id="btnRefreshTitleDB" class="btn btn-secondary btn-sm" data-i18n="btn_refresh_tdb">在线更新 TitleDB</button>
         </div>
       </div>
 
-      <div class="settings-section">
-        <h4>全量灾备打包</h4>
+      <div class="settings-section" id="backupSection">
         <div class="row-between">
-          <div class="muted small">将所有活跃游戏的最新存档与清单一次性打包下载为单个 ZIP</div>
-          <a id="btnExportAll" href="/api/backup/export-all" class="btn btn-primary btn-sm">一键全量导出</a>
+          <h4 data-i18n="sec_backup_title">📦 全量灾备导出 & 服务端内置定时自动备份（PC / Docker NAS 通用）</h4>
+          <div class="row-gap">
+            <a id="btnExportAll" href="/api/backup/export-all" class="btn btn-secondary btn-sm" data-i18n="btn_export_all">⬇ 立即下载全库 ZIP</a>
+            <button id="btnRunBackupNow" type="button" class="btn btn-primary btn-sm" data-i18n="btn_run_backup">📸 立即生成服务器快照</button>
+          </div>
         </div>
+        <div class="backup-schedule-box">
+          <label class="inline-check" style="color:var(--text);font-size:0.86rem;">
+            <input id="chkBackupEnabled" type="checkbox" />
+            <span data-i18n="backup_enable_label">开启服务端定时全库 ZIP 备份</span>
+          </label>
+          <div class="backup-grid">
+            <div class="form-group">
+              <label for="cfgBackupDir" data-i18n="backup_dir_label">服务器快照存放目录</label>
+              <input id="cfgBackupDir" type="text" class="input mono" />
+            </div>
+            <div class="form-group">
+              <label for="cfgBackupInterval" data-i18n="backup_interval_label">备份间隔（小时）</label>
+              <input id="cfgBackupInterval" type="number" min="1" max="720" class="input mono" value="24" />
+            </div>
+            <div class="form-group">
+              <label for="cfgBackupKeep" data-i18n="backup_keep_label">滚动保留份数</label>
+              <input id="cfgBackupKeep" type="number" min="1" max="90" class="input mono" value="7" />
+            </div>
+          </div>
+          <div class="row-between">
+            <div id="backupScheduleStatus" class="muted small"></div>
+            <button id="btnSaveBackupSettings" type="button" class="btn btn-secondary btn-sm" data-i18n="btn_save_backup">💾 保存备份计划</button>
+          </div>
+        </div>
+        <div id="backupSnapshotsList" class="backup-list"></div>
       </div>
     </div>
   </div>
 
+  <!-- Live Activity Slide-Over Drawer -->
+  <aside id="activityDrawer" class="drawer hidden" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div>
+        <h3 data-i18n="activity_title">实时同步流水</h3>
+        <div class="muted small" data-i18n="activity_sub">持久保留最近 200 条跨端同步、冲突、备份与系统事件</div>
+      </div>
+      <div class="row-gap">
+        <button id="btnClearActivity" class="btn btn-secondary btn-sm" data-i18n="activity_clear">清空流水</button>
+        <button class="modal-close" data-close>&times;</button>
+      </div>
+    </div>
+    <div class="drawer-tabs">
+      <button class="drawer-tab active" data-act-filter="all" data-i18n="act_tab_all">全部</button>
+      <button class="drawer-tab" data-act-filter="sync" data-i18n="act_tab_sync">同步</button>
+      <button class="drawer-tab" data-act-filter="conflict" data-i18n="act_tab_conflict">冲突</button>
+      <button class="drawer-tab" data-act-filter="backup" data-i18n="act_tab_backup">备份</button>
+      <button class="drawer-tab" data-act-filter="system" data-i18n="act_tab_system">系统</button>
+    </div>
+    <div id="activityList" class="drawer-body"></div>
+  </aside>
+
   <!-- Rename Alias Modal -->
   <div id="renameModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-header">
-      <h3>编辑游戏显示名称</h3>
+      <h3 data-i18n="modal_rename_title">编辑游戏显示名称</h3>
       <button class="modal-close" data-close>&times;</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
         <label id="renameLabel">自定义别名（留空恢复 TitleDB 名称）</label>
-        <input id="renameInput" type="text" class="input" placeholder="输入你习惯的名称" />
+        <input id="renameInput" type="text" class="input" data-i18n-placeholder="rename_placeholder" placeholder="输入你习惯的名称" />
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-secondary" data-close>取消</button>
-      <button id="btnSaveRename" class="btn btn-primary">保存</button>
+      <button class="btn btn-secondary" data-close data-i18n="modal_cancel">取消</button>
+      <button id="btnSaveRename" class="btn btn-primary" data-i18n="modal_save">保存</button>
     </div>
   </div>
 
@@ -434,6 +497,7 @@
   <!-- Toast Stack -->
   <div id="toastStack" class="toast-stack"></div>
 
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

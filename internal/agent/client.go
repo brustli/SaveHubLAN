@@ -30,6 +30,7 @@ type Client struct {
 	urls       []string
 	activeIdx  int
 	authToken  string
+	deviceName string
 	httpClient *http.Client
 	sseClient  *http.Client
 }
@@ -228,19 +229,101 @@ func (c *Client) callWithFailover(ctx context.Context, fn func(baseURL string) e
 	return lastErr
 }
 
+// SetDeviceName attaches X-Device-Name to outgoing HTTP requests for server-side device tracking.
+func (c *Client) SetDeviceName(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deviceName = strings.TrimSpace(name)
+}
+
 func (c *Client) addAuth(req *http.Request) {
 	if c.authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	}
+	c.mu.RLock()
+	dev := c.deviceName
+	c.mu.RUnlock()
+	if dev != "" {
+		req.Header.Set("X-Device-Name", dev)
 	}
 }
 
 // HeartbeatPayload matches POST /api/agent/heartbeat.
 type HeartbeatPayload struct {
-	DeviceName  string `json:"device_name"`
-	Hostname    string `json:"hostname"`
-	EdenRunning bool   `json:"eden_running"`
-	SaveRoot    string `json:"save_root"`
-	SyncedGames int    `json:"synced_games"`
+	DeviceName   string `json:"device_name"`
+	Hostname     string `json:"hostname"`
+	Version      string `json:"version,omitempty"`
+	OS           string `json:"os,omitempty"`
+	Arch         string `json:"arch,omitempty"`
+	ActiveURL    string `json:"active_url,omitempty"`
+	BinarySHA256 string `json:"binary_sha256,omitempty"`
+	EdenRunning  bool   `json:"eden_running"`
+	SaveRoot     string `json:"save_root"`
+	SyncedGames  int    `json:"synced_games"`
+}
+
+// AgentMeta matches GET /api/agent/meta.
+type AgentMeta struct {
+	Available     bool      `json:"available"`
+	ServerVersion string    `json:"server_version"`
+	Arch          string    `json:"arch"`
+	Size          int64     `json:"size"`
+	SHA256        string    `json:"sha256"`
+	ModTime       time.Time `json:"mod_time"`
+}
+
+// FetchAgentMeta retrieves server-hosted savehub-agent binary metadata (version + SHA-256).
+func (c *Client) FetchAgentMeta(ctx context.Context) (AgentMeta, error) {
+	var meta AgentMeta
+	err := c.callWithFailover(ctx, func(baseURL string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/agent/meta", nil)
+		if err != nil {
+			return err
+		}
+		c.addAuth(req)
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &httpStatusError{code: resp.StatusCode, msg: fmt.Sprintf("agent meta HTTP %d", resp.StatusCode)}
+		}
+		return json.NewDecoder(resp.Body).Decode(&meta)
+	})
+	return meta, err
+}
+
+// DownloadAgentBinary downloads /downloads/savehub-agent to dstPath.
+func (c *Client) DownloadAgentBinary(ctx context.Context, dstPath string) error {
+	return c.callWithFailover(ctx, func(baseURL string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/downloads/savehub-agent", nil)
+		if err != nil {
+			return err
+		}
+		c.addAuth(req)
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &httpStatusError{code: resp.StatusCode, msg: fmt.Sprintf("download agent binary HTTP %d", resp.StatusCode)}
+		}
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, resp.Body); err != nil {
+			_ = out.Close()
+			_ = os.Remove(dstPath)
+			return err
+		}
+		return out.Close()
+	})
 }
 
 // SendHeartbeat reports agent health & Eden running state to PC server.
